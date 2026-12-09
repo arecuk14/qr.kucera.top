@@ -1,10 +1,13 @@
 #!/bin/bash
-# Nasadí složku web/ na GitHub Pages (větev gh-pages). Spuštění: ./publish.sh
-# Náhled bez nahrání: ./publish.sh --out /cesta/ke/slozce
+# Nasazení webu: sestaví web/ do složky docs/ ve větvi main a nahraje ji na GitHub.
+# GitHub Pages zveřejňuje složku docs/ z větve main (jediná větev v repozitáři).
+#
+#   ./publish.sh                      sestavit + commit + push
+#   ./publish.sh --out /tmp/nahled    jen sestavit náhled jinam (nic se nenahraje)
 #
 # Proti „míchání verzí“ v mezipaměti prohlížeče: skripty se při každém nasazení uloží do nové
-# složky js-<verze>/ a index.html odkazuje právě na ni. Prohlížeč tak nikdy nespojí nový soubor
-# se starým. Poslední dvě předchozí verze zůstávají na serveru (pro stránky otevřené ze staré mezipaměti).
+# složky js-<verze>/ a index.html odkazuje právě na ni. Dvě předchozí verze zůstávají
+# (pro stránky otevřené ze staré mezipaměti).
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(pwd)
@@ -14,21 +17,17 @@ OUT=""
 # doména = adresa z web/config.js (PUBLIC_BASE_URL), aby QR kódy a GitHub Pages vždy seděly
 DOMAIN=$(sed -nE "s#.*PUBLIC_BASE_URL: *'https?://([^/']+).*#\1#p" web/config.js)
 [ -n "$DOMAIN" ] || { echo "V web/config.js chybí PUBLIC_BASE_URL"; exit 1; }
-REMOTE=$(git remote get-url origin)
-NAME=$(git config user.name); EMAIL=$(git config user.email)
 SRC=$(git rev-parse --short HEAD 2>/dev/null || echo local)
 VERSION="$(date +%Y%m%d%H%M%S)-$SRC"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-cd "$TMP"
-git init -q -b gh-pages
 
-# předchozí verze skriptů (nejvýš 2) – ať stránky ze staré mezipaměti nespadnou
+# předchozí verze skriptů (nejvýš 2) z dosavadního docs/
 PREV=""
-if git fetch -q --depth=1 "$REMOTE" gh-pages 2>/dev/null; then
-  PREV=$(git show FETCH_HEAD:versions.txt 2>/dev/null | tail -n 2 || true)
-  for v in $PREV; do git checkout -q FETCH_HEAD -- "js-$v" 2>/dev/null || true; done
+if [ -f docs/versions.txt ]; then
+  PREV=$(tail -n 2 docs/versions.txt)
+  for v in $PREV; do [ -d "docs/js-$v" ] && cp -R "docs/js-$v" "$TMP/"; done
 fi
 
 cp -R "$ROOT/web/." "$TMP/"
@@ -46,12 +45,16 @@ echo "$DOMAIN" > "$TMP/CNAME"          # vlastní doména
 { for v in $PREV; do echo "$v"; done; echo "$VERSION"; } > "$TMP/versions.txt"
 
 if [ -n "$OUT" ]; then
-  mkdir -p "$OUT" && cp -R "$TMP/." "$OUT/" && rm -rf "$OUT/.git"
+  mkdir -p "$OUT" && cp -R "$TMP/." "$OUT/"
   echo "Náhled sestaven do $OUT (verze $VERSION) – nic se nenahrálo."
   exit 0
 fi
 
-git add -A
-git -c user.name="$NAME" -c user.email="$EMAIL" commit -q -m "Nasazení webu $VERSION (z $SRC)"
-git push -q -f "$REMOTE" gh-pages
+rm -rf docs
+mkdir docs
+cp -R "$TMP/." docs/
+git add -A docs
+if git diff --cached --quiet -- docs; then echo "Beze změn."; exit 0; fi
+git commit -q -m "Nasazení webu $VERSION" -- docs
+git push -q origin main
 echo "Hotovo: web nasazen (verze $VERSION) → https://$DOMAIN (do minuty)"

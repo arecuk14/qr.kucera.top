@@ -31,7 +31,8 @@ Soukromý web: nahraješ STEP nebo GLB, dostaneš stálý QR kód a v telefonu s
 ```
 qr.kucera.top/
 ├── start.command            ← dvojklik = lokální vyzkoušení
-├── publish.sh               ← nasazení webu na GitHub Pages (větev gh-pages)
+├── publish.sh               ← sestaví web/ do docs/ a nasadí (GitHub Pages z main /docs)
+├── docs/                    ← sestavený web (negenerovat ručně)
 ├── supabase/schema.sql        ← jednou spustit v Supabase
 └── web/                       ← celý tenhle adresář se nahraje na Cloudflare Pages
     ├── index.html
@@ -121,18 +122,20 @@ a prohlížeč na <http://localhost:5173>. Vypneš ho zavřením okna Terminálu
 
 ## Krok 4b – Alternativa: hosting na GitHub Pages (místo Cloudflare)
 
-Zdrojový kód je v repozitáři **arecuk14/qr.kucera.top** (větev `main`). Hotový web se nasazuje do větve
-`gh-pages` skriptem `publish.sh` – ten zkopíruje `web/`, přidá `404.html` (aby fungovaly adresy `/v/<díl>`),
-`.nojekyll` a `CNAME` s doménou.
+Repozitář **arecuk14/qr.kucera.top** má jen větev **`main`**:
+- `web/` – zdrojové soubory webu (tady se upravuje),
+- `docs/` – sestavený web, který GitHub Pages zveřejňuje (*Settings → Pages → Deploy from a branch → `main` / `/docs`*).
+  Nic v ní ručně neměň – vytváří ji `publish.sh` (přidá `404.html` pro adresy `/v/<díl>`, `.nojekyll`, `CNAME`
+  a skripty do verzované složky `js-<verze>/`).
 
 **Aktualizace webu po změně:**
 ```bash
 cd ~/Downloads/qr.kucera.top
 git add . && git commit -m "popis změny" && git push   # uloží zdrojový kód
-./publish.sh                                             # nasadí web (do minuty je venku)
+./publish.sh                                             # sestaví docs/, commitne a nahraje – za minutu je venku
 ```
 
-Nastavení (už provedeno): *Settings → Pages → Source: Deploy from a branch → `gh-pages` / root*,
+Nastavení (už provedeno): *Settings → Pages → Source: Deploy from a branch → `main` / `/docs`*,
 *Custom domain:* **`www.qr.kucera.top`** (HTTPS certifikát vydán, *Enforce HTTPS* zapnuto).
 
 **Doména se bere z `web/config.js` → `PUBLIC_BASE_URL`.** Na tu adresu vedou QR kódy a stejnou doménu
@@ -334,6 +337,12 @@ dokud ho v dashboardu Supabase neprobudíš (*Restore project*). Při běžném 
 pokud web nebudeš týdny používat a potřebuješ jistotu, je to důvod pro Supabase Pro (25 $/měsíc).
 
 # Řešení problémů
+
+- **Adresa napsaná ručně (bez `https://`) nefunguje, ale „Visit site“ na GitHubu ano:** prohlížeč má uložené staré
+  trvalé přesměrování (301) z doby, kdy byla na GitHubu nastavená doména bez `www`. Smaž data webu:
+  *iPhone:* Nastavení → Safari → Pokročilé → Data webových stránek → vyhledat `kucera.top` → Smazat;
+  *Chrome:* Nastavení → Ochrana soukromí → Vymazat údaje o prohlížení → „Obrázky a soubory v mezipaměti“ (Celé období).
+  Trvale to vyřeší i DNS záznam `CNAME qr → arecuk14.github.io` (pak funguje i `qr.kucera.top` a GitHub přesměruje na `www`).
 
 - **Stránka se nenačte / ukáže „Aplikace se nenačetla“:** stránka teď místo bílé obrazovky vždy napíše, co se stalo
   (*Technické podrobnosti*). Všechny knihovny jsou přímo na webu (`web/vendor/`), nic se nestahuje z cizích CDN,
