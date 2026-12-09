@@ -9,7 +9,7 @@ import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
-import { supabase, BUCKET } from './supabase.js';
+import { supabase, BUCKET, publicFileUrl } from './supabase.js';
 import { esc, formatMm, formatDims } from './ui.js';
 import { extractFeatures } from './edges.js';
 
@@ -35,12 +35,41 @@ const ICONS = {
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
 
-export async function renderViewer(app, slug) {
+// Najde díl podle odkazu (i podle starých, ponechaných odkazů) a vrátí adresu modelu.
+//  • přihlášený: tabulka parts (RLS), soukromý soubor přes dočasný podepsaný odkaz
+//  • nepřihlášený: funkce get_public_part – vrátí jen VEŘEJNÝ díl, nic jiného z databáze neuvidí
+async function loadPart(slug, session) {
+  if (session) {
+    let res = await supabase.from('parts').select('*').or(`slug.eq.${slug},old_slugs.cs.{${slug}}`).limit(1).maybeSingle();
+    if (res.error) res = await supabase.from('parts').select('*').eq('slug', slug).maybeSingle(); // starší schéma bez old_slugs
+    if (res.error) throw res.error;
+    const part = res.data;
+    if (!part) return { part: null };
+    if (part.public_path) return { part, url: publicFileUrl(part.public_path) };
+    if (!part.file_path) return { part, url: null };
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(part.file_path, SIGNED_URL_TTL);
+    if (error) throw new Error(`Model nejde stáhnout: ${error.message}`);
+    return { part, url: data.signedUrl };
+  }
+  const { data, error } = await supabase.rpc('get_public_part', { p_slug: slug });
+  const part = !error && Array.isArray(data) ? data[0] : null;
+  return part ? { part, url: publicFileUrl(part.public_path) } : null;
+}
+
+export async function renderViewer(app, slug, session) {
+  let loaded;
+  try {
+    loaded = await loadPart(slug, session);
+  } catch (e) {
+    loaded = { error: e.message || String(e) };
+  }
+  if (!session && !loaded?.part) return 'login'; // soukromý nebo neexistující → přihlásit (bez prozrazení, který z nich)
+
   document.body.className = 'page-viewer';
   app.innerHTML = `
     <div class="viewer">
       <header class="v-top">
-        <a href="/" class="v-back" aria-label="Přehled dílů">
+        <a href="/" class="v-back" aria-label="Přehled dílů" ${session ? '' : 'hidden'}>
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </a>
         <div class="v-title"><div class="v-name">Načítám…</div><div class="v-sub"></div></div>
@@ -83,17 +112,14 @@ export async function renderViewer(app, slug) {
   const chip = (text) => { $('chip').textContent = text || ''; $('chip').hidden = !text; };
 
   // --------------------------------------------------------------- data dílu
-  const { data: part, error } = await supabase.from('parts').select('*').eq('slug', slug).maybeSingle();
-  if (error) return msg(`Chyba načítání: ${esc(error.message)}`);
+  if (loaded.error) return msg(`Chyba načítání: ${esc(loaded.error)}`);
+  const part = loaded.part;
   if (!part) { app.querySelector('.v-name').textContent = 'Díl nenalezen'; return msg(`Díl <b>${esc(slug)}</b> neexistuje nebo byl smazán.`); }
   app.querySelector('.v-name').textContent = part.name;
   app.querySelector('.v-sub').textContent = `rev. ${part.revision}${part.dims_mm ? ` · ${part.dims_mm}` : ''}`;
   document.title = `${part.name} – QR modely`;
-  if (!part.file_path) return msg('K dílu zatím není nahraný model.');
-
-  const { data: signed, error: sErr } = await supabase.storage.from(BUCKET).createSignedUrl(part.file_path, SIGNED_URL_TTL);
-  if (sErr) return msg(`Model nejde stáhnout: ${esc(sErr.message)}`);
-  const modelUrl = signed.signedUrl;
+  if (!loaded.url) return msg('K dílu zatím není nahraný model.');
+  const modelUrl = loaded.url;
 
   // ------------------------------------------------------------------ scéna
   const stage = $('stage');

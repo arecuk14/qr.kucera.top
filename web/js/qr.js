@@ -12,6 +12,9 @@ export async function renderQrCanvas(text, { label = '', size = 600 } = {}) {
     width: size,
     color: { dark: '#000000', light: '#ffffff' },
   });
+  // knihovna nastaví plátnu pevnou šířku/výšku ve stylu → v náhledu by se po zmenšení roztáhlo
+  qr.style.width = '';
+  qr.style.height = '';
   if (!label) return qr;
 
   const band = Math.round(size * 0.1);

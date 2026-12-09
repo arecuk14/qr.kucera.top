@@ -1,13 +1,14 @@
 -- =====================================================================
 --  QR modely – databáze a úložiště (Supabase)
---  Spusťte celý soubor jednou v Supabase → SQL Editor → New query → Run
+--  Spusťte celý soubor v Supabase → SQL Editor → New query → Run
+--  Soubor jde bezpečně spustit i opakovaně (po aktualizaci aplikace ho spusťte znovu).
 -- =====================================================================
 
 -- 1) Tabulka dílů ------------------------------------------------------
 create table if not exists public.parts (
   id              uuid primary key default gen_random_uuid(),
   slug            text not null unique
-                  check (slug ~ '^[a-z0-9][a-z0-9-]{0,79}$'),   -- adresa /v/<slug>, nemění se
+                  check (slug ~ '^[a-z0-9][a-z0-9-]{0,79}$'),   -- odkaz /v/<slug>
   name            text not null check (char_length(name) between 1 and 200),
   file_path       text,                 -- cesta k aktuálnímu .glb v bucketu "models"
   revision        integer not null default 0,
@@ -19,6 +20,11 @@ create table if not exists public.parts (
   created_by      uuid default auth.uid() references auth.users(id) on delete set null,
   updated_by      uuid default auth.uid() references auth.users(id) on delete set null
 );
+
+-- Veřejné modely a změny odkazu (doplněno ve verzi 2 – pro existující databázi se sloupce přidají)
+alter table public.parts add column if not exists is_public   boolean not null default false; -- zobrazit bez přihlášení
+alter table public.parts add column if not exists public_path text;                            -- soubor v bucketu "public-models"
+alter table public.parts add column if not exists old_slugs   text[]  not null default '{}';   -- staré odkazy, které dál fungují
 
 -- automatické razítko poslední změny
 create or replace function public.parts_touch()
@@ -49,9 +55,24 @@ create policy "parts_delete_auth" on public.parts for delete to authenticated us
 -- Oprávnění k tabulce: nové projekty Supabase je k novým tabulkám nepřidávají
 -- automaticky (jinak chyba "permission denied for table parts").
 -- Přihlášení smí číst/zapisovat (dál je hlídá RLS výše), nepřihlášený (anon) nesmí nic.
-grant usage on schema public to authenticated;
+grant usage on schema public to authenticated, anon;
 grant select, insert, update, delete on table public.parts to authenticated;
-revoke all on table public.parts from anon;
+revoke all on table public.parts from anon;   -- nepřihlášený NEVIDÍ tabulku (ani seznam veřejných dílů)
+
+-- Veřejný díl pro nepřihlášené: jen podle přesného odkazu a jen když je veřejný.
+-- Nevrací seznam, takže odkazy nejde vylistovat; náhodný odkaz (≈60 bitů) nejde uhodnout zkoušením.
+create or replace function public.get_public_part(p_slug text)
+returns table (name text, slug text, revision integer, dims_mm text, public_path text)
+language sql stable security definer set search_path = public
+as $$
+  select p.name, p.slug, p.revision, p.dims_mm, p.public_path
+  from public.parts p
+  where p.is_public and p.public_path is not null
+    and (p.slug = p_slug or p_slug = any (p.old_slugs))
+  limit 1;
+$$;
+revoke all on function public.get_public_part(text) from public;
+grant execute on function public.get_public_part(text) to anon, authenticated;
 
 -- 3) Soukromý bucket na modely (max 50 MB = limit free tarifu) ----------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
@@ -61,17 +82,26 @@ on conflict (id) do update
       file_size_limit = excluded.file_size_limit,
       allowed_mime_types = excluded.allowed_mime_types;
 
--- 4) Přístup k souborům jen pro přihlášené -----------------------------
+-- 3b) Veřejný bucket: soubory jdou stáhnout přímou adresou, ale jen když ji znáte –
+--     název souboru je náhodný (128 bitů) a nepřihlášený nemá právo soubory vypsat.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('public-models', 'public-models', true, 52428800, array['model/gltf-binary'])
+on conflict (id) do update
+  set public = true,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+-- 4) Správa souborů jen pro přihlášené (oba buckety; anon nemá žádné právo) --
 drop policy if exists "models_select_auth" on storage.objects;
 drop policy if exists "models_insert_auth" on storage.objects;
 drop policy if exists "models_update_auth" on storage.objects;
 drop policy if exists "models_delete_auth" on storage.objects;
 
 create policy "models_select_auth" on storage.objects for select to authenticated
-  using (bucket_id = 'models');
+  using (bucket_id in ('models', 'public-models'));
 create policy "models_insert_auth" on storage.objects for insert to authenticated
-  with check (bucket_id = 'models');
+  with check (bucket_id in ('models', 'public-models'));
 create policy "models_update_auth" on storage.objects for update to authenticated
-  using (bucket_id = 'models');
+  using (bucket_id in ('models', 'public-models'));
 create policy "models_delete_auth" on storage.objects for delete to authenticated
-  using (bucket_id = 'models');
+  using (bucket_id in ('models', 'public-models'));

@@ -171,7 +171,7 @@ Hlavní web `kucera.top` zůstává beze změny – měníš jen subdoménu `qr`
 ## Krok 6 – Kontrola, že vše funguje
 
 1. Na PC otevři `https://qr.kucera.top`, přihlas se.
-2. Přetáhni STEP → objeví se **rozměry v mm** – porovnej s výkresem.
+2. Přetáhni díl (.sldprt / STEP) → objeví se **rozměry v mm** – porovnej s výkresem.
 3. Klikni **Nahrát a vytvořit QR kód** → otevře se okno s QR.
 4. **Kopírovat obrázek** → v SolidWorksu ve výkresu **Ctrl+V** → obrázek zmenši na požadovanou velikost
    (pro spolehlivé čtení aspoň cca 20 × 20 mm na papíře).
@@ -185,10 +185,12 @@ Hlavní web `kucera.top` zůstává beze změny – měníš jen subdoménu `qr`
 
 | Co | Jak |
 |----|-----|
-| **Nový díl** | Přetáhnout `.step`/`.stp`/`.glb` → zkontrolovat název, adresu a rozměry → *Nahrát a vytvořit QR kód* |
-| **Nová revize** | U dílu *Nová revize* → přetáhnout nový soubor → *Nahrát novou revizi*. Adresa i QR zůstávají, telefon ukáže nový model. Starý soubor se smaže. |
-| **QR znovu** | U dílu *QR kód* → Kopírovat / Stáhnout PNG (s popiskem nebo bez) |
-| **.sldprt / .sldasm** | Web upozorní: v SolidWorksu *Soubor → Uložit jako → STEP AP214* (nebo *glTF Binary .glb*). Nativní formát bez licence SolidWorksu přečíst nejde – viz níže. |
+| **Nový díl** | Přetáhnout `.sldprt`/`.step`/`.stp`/`.glb` → zkontrolovat název a rozměry → *Nahrát a vytvořit QR kód*. Odkaz je **náhodný** (např. `/v/k7m2x9q4w8ab`), tlačítkem ↻ jde vygenerovat jiný nebo ho přepsat vlastním. |
+| **Veřejný model** | Zaškrtnout *Veřejný model* při nahrání, nebo přepínač **Veřejný** u dílu. Veřejný model se po naskenování QR zobrazí **bez přihlášení**; ostatní chtějí přihlášení. Jde kdykoli vypnout. |
+| **Upravit** | Změna **názvu** i **odkazu**. Při změně odkazu zůstane starý odkaz funkční (už vytištěné QR kódy) – jde to vypnout, nebo staré odkazy zrušit úplně (např. když odkaz unikl). |
+| **Nová revize** | U dílu *Nová revize* → přetáhnout nový soubor → *Nahrát novou revizi*. Odkaz i QR zůstávají, telefon ukáže nový model. Starý soubor se smaže. |
+| **QR znovu** | U dílu *QR kód* → Kopírovat / Stáhnout PNG (s popiskem nebo bez). Okno ukazuje, jestli je model veřejný. |
+| **.sldasm** | Sestavy nejdou – v SolidWorksu *Soubor → Uložit jako → STEP*. |
 | **Smazání** | *Smazat* – QR kód na výkresech pak přestane fungovat |
 
 ### Doporučený export ze SolidWorksu
@@ -230,6 +232,22 @@ Tlačítko **Pohledy** – Izometrie, Zepředu, Shora, Zprava, Zezadu (jako v So
 - V AR samotném se neměří (běží v systémové aplikaci Androidu/iOS) – model je ale 1:1, takže jde přiložit metr.
 
 ---
+
+# Veřejné modely a zabezpečení odkazů
+
+- **Soukromý model** (výchozí): soubor je v soukromém úložišti `models`, telefon ho dostane jen po přihlášení přes
+  dočasný podepsaný odkaz (6 h).
+- **Veřejný model**: soubor se přesune do úložiště `public-models` pod **náhodný název (128 bitů)**. Nepřihlášený
+  návštěvník zjistí adresu souboru jen přes funkci `get_public_part(odkaz)`, která vrátí **jen veřejný díl a jen
+  podle přesného odkazu** – žádný seznam dílů ani souborů (tabulka i výpis úložiště jsou pro nepřihlášené zakázané).
+- **Náhodné odkazy** mají 12 znaků z 32 (≈ 60 bitů, cca 10¹⁸ možností) – zkoušením je najít nejde.
+  Vlastní čitelný odkaz (např. `drzak-motoru`) jde uhodnout snadno – u veřejných modelů ho web nedoporučuje.
+- Neexistující i soukromý model se nepřihlášenému chovají stejně (výzva k přihlášení), takže z toho nejde poznat,
+  jestli odkaz existuje.
+
+⚠️ Po aktualizaci na tuto verzi je potřeba **znovu spustit celý `supabase/schema.sql`** v Supabase (SQL Editor → Run).
+Přidá sloupce `is_public`, `public_path`, `old_slugs`, úložiště `public-models` a funkci `get_public_part`.
+Soubor jde spustit opakovaně, stávající díly a odkazy zůstanou.
 
 # Nahrání dílu .sldprt
 

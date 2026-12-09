@@ -8,12 +8,14 @@ async function route() {
   const { data: { session } } = await supabase.auth.getSession();
   const match = location.pathname.match(VIEW_RE);
 
-  if (!session) return renderLogin(Boolean(match));
-
   if (match) {
+    // veřejný model se zobrazí i bez přihlášení; soukromý (nebo neexistující) → přihlášení
     const { renderViewer } = await import('./viewer.js');
-    return renderViewer(app, match[1]);
+    const result = await renderViewer(app, match[1], session);
+    if (result === 'login') return renderLogin(true);
+    return;
   }
+  if (!session) return renderLogin(false);
   if (location.pathname !== '/') history.replaceState(null, '', '/');
   const { renderDashboard } = await import('./dashboard.js');
   return renderDashboard(app, session);

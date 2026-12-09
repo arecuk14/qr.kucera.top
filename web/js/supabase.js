@@ -14,4 +14,7 @@ export const supabase = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
   },
 });
 
-export const BUCKET = cfg.BUCKET || 'models';
+export const BUCKET = cfg.BUCKET || 'models';           // soukromé modely (jen přihlášení)
+export const PUBLIC_BUCKET = cfg.PUBLIC_BUCKET || 'public-models'; // veřejné modely (náhodný název souboru)
+
+export const publicFileUrl = (path) => supabase.storage.from(PUBLIC_BUCKET).getPublicUrl(path).data.publicUrl;

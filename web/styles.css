@@ -151,6 +151,38 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 .qr-url { display: flex; align-items: center; justify-content: center; gap: .4rem; margin-top: 1rem; font-size: .85rem; flex-wrap: wrap; }
 .qr-url a { word-break: break-all; }
 
+
+/* náhodný odkaz – tlačítko ↻ */
+.slug-btn { border: 0; border-left: 1px solid var(--line); background: #f8fafc; color: var(--accent-dark); font-size: 1.15rem; font-weight: 700;
+  padding: 0 .85rem; cursor: pointer; }
+.slug-btn:hover { background: var(--accent-soft); }
+.check.left { justify-content: flex-start; align-items: flex-start; text-align: left; margin: 0; font-weight: 400; line-height: 1.45; }
+.check.left input { margin-top: .2rem; flex: none; }
+
+/* přepínač Veřejný */
+.switch { display: inline-flex; align-items: center; gap: .45rem; font-size: .85rem; font-weight: 600; color: var(--muted); cursor: pointer; margin-right: .35rem; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch i { position: relative; width: 36px; height: 20px; border-radius: 999px; background: #cbd5e1; transition: background .15s; flex: none; }
+.switch i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+.switch input:checked + i { background: var(--ok); }
+.switch input:checked + i::after { transform: translateX(16px); }
+.switch input:checked ~ span { color: var(--ok); }
+.switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch input:disabled + i { opacity: .5; }
+.badge.public { color: var(--ok); background: var(--ok-soft); }
+.part-actions { align-items: center; }
+
+/* QR okno – stav přístupu */
+.qr-access { font-size: .85rem; font-weight: 600; color: var(--muted); background: #f1f5f9; border-radius: 8px; padding: .4rem .6rem; margin: 0 0 .8rem; }
+.qr-access.public { color: var(--ok); background: var(--ok-soft); }
+
+/* dialog úprav */
+.edit-dialog { text-align: left; }
+.edit-dialog h3 { padding: 0; margin-bottom: 1rem; }
+.edit-form { display: grid; gap: .9rem; margin-bottom: 1.1rem; }
+.edit-note { font-size: .85rem; color: #713f12; background: var(--warn-soft); border: 1px solid #fde68a; border-radius: 9px; padding: .55rem .7rem; }
+.edit-aliases { font-size: .85rem; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; }
+
 /* ---------- toast + spinner ---------- */
 .toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); z-index: 100; max-width: min(560px, calc(100vw - 2rem));
   background: #0f172a; color: #fff; padding: .85rem 1.2rem; border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); font-size: .95rem; }

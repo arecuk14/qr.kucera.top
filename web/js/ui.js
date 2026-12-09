@@ -57,3 +57,14 @@ export function partUrl(slug) {
 export function partPath(slug) {
   return `/v/${slug}`;
 }
+
+// Náhodný odkaz: 12 znaků z 32 (bez zaměnitelných 0/o, 1/l) ≈ 60 bitů → nedá se uhodnout zkoušením
+const SLUG_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
+export function randomSlug(len = 12) {
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  return Array.from(bytes, (b) => SLUG_ALPHABET[b % 32]).join('');
+}
+
+export function randomHex(bytes = 16) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
