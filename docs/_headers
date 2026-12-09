@@ -1,0 +1,8 @@
+/*
+  X-Robots-Tag: noindex, nofollow
+  Referrer-Policy: same-origin
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: camera=(self), xr-spatial-tracking=(self)
+
+/vendor/*
+  Cache-Control: public, max-age=31536000, immutable
