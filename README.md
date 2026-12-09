@@ -223,8 +223,12 @@ Na telefonu: posuňte model pod **křížek** a klepněte **＋ Přidat prvek po
 | hrana + rovina | vzdálenost nebo úhel |
 
 Další nástroje v prohlížeči:
-- **Řez** – rovina řezu v ose X / Y / Z s posuvníkem (⇄ otočí stranu). Odhalí vnitřek: tloušťky stěn, hloubky děr,
-  vnitřní průměry. Měřit jde i v řezu.
+- **Řez** – rovina řezu v ose X / Y / Z s posuvníkem (⇄ otočí stranu). Tlačítkem **⟲** jde rovinu **natočit** kolem
+  dvou zbylých os (−90° až +90°); ve výchozím stavu je natočení 0° a ovládání skryté. Řez je **vyplněný** (barevná
+  plocha = materiál).
+- **Měření v řezu** – obrys řezu se přichytává jako hrany: přímé hrany řezu, **kružnice děr** (při řezu kolmo na díru
+  přesný střed a Ø – počítá se z válcové plochy, ne z obrysu sítě) a samotná **plocha řezu** jako rovina.
+  Např. tloušťka stěny v řezu, vzdálenost díry od okraje v řezu, kolmá vzdálenost bodu od roviny řezu.
 - **Rozměry** – obalové rozměry, **objem, povrch a hmotnost** (ocel, hliník, mosaz; orientačně ze sítě).
 - **Pohledy** – Izometrie, Zepředu, Shora, Zprava, Zezadu.
 - Výsledky jsou na setiny mm. Prvky ze STEP a .sldprt se počítají z přesných bodů na skutečných plochách

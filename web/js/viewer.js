@@ -13,6 +13,7 @@ import { supabase, BUCKET, publicFileUrl } from './supabase.js';
 import { esc, formatMm, formatDims } from './ui.js';
 import { extractFeatures } from './edges.js';
 import { createFaceAnalyzer, toEntity, entityLabel, measure, volumeAndArea } from './measure.js';
+import { createSectionComputer } from './section.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
@@ -91,9 +92,17 @@ export async function renderViewer(app, slug, session) {
           <div class="m-label" id="mlabel" hidden></div>
         </div>
         <div class="v-section" id="v-section" hidden>
-          <div class="sec-axes"><button data-ax="x">X</button><button data-ax="y">Y</button><button data-ax="z" class="on">Z</button>
-            <button data-flip title="Otočit stranu řezu" aria-label="Otočit stranu řezu">⇄</button></div>
-          <input type="range" id="sec-range" min="0" max="1000" value="500" aria-label="Poloha řezu">
+          <div class="sec-row">
+            <div class="sec-axes"><button data-ax="x">X</button><button data-ax="y">Y</button><button data-ax="z" class="on">Z</button>
+              <button data-flip title="Otočit stranu řezu" aria-label="Otočit stranu řezu">⇄</button>
+              <button data-rot title="Natočit rovinu řezu" aria-label="Natočit rovinu řezu" class="sec-rot-btn">⟲</button></div>
+            <input type="range" id="sec-range" min="0" max="1000" value="500" step="1" aria-label="Poloha řezu">
+          </div>
+          <div class="sec-rot" id="sec-rot" hidden>
+            <label><span id="sec-ru-l">Kolem X</span><input type="range" id="sec-ru" min="-90" max="90" value="0" step="0.5"><b id="sec-ru-v">0°</b></label>
+            <label><span id="sec-rv-l">Kolem Y</span><input type="range" id="sec-rv" min="-90" max="90" value="0" step="0.5"><b id="sec-rv-v">0°</b></label>
+            <button class="btn ghost small" id="sec-rot-reset" type="button">Zrušit natočení</button>
+          </div>
           <span class="sec-val mono" id="sec-val"></span>
         </div>
         <div class="v-progress" id="progress"><div></div></div>
@@ -133,7 +142,7 @@ export async function renderViewer(app, slug, session) {
   // ------------------------------------------------------------------ scéna
   const stage = $('stage');
   const canvas = $('c3d');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: true }); // stencil = vyplnění řezu
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.toneMapping = THREE.NeutralToneMapping;
   const scene = new THREE.Scene();
@@ -236,7 +245,8 @@ export async function renderViewer(app, slug, session) {
   const visibleSide = (p) => !clipOn || clip.distanceToPoint(p) >= -diag * 1e-4;
 
   // ---------------------------------------------- hrany + data pro přichytávání
-  let features = null;
+  let features = null;      // co se aktuálně přichytává (hrany modelu + případně obrys řezu)
+  let baseFeatures = null;  // hrany modelu
   const analyzer = createFaceAnalyzer();
   const edgeMat = clippable(new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.55 }));
   const hiMat = clippable(new THREE.LineBasicMaterial({ color: 0xf97316, depthTest: false, transparent: true }));
@@ -247,25 +257,35 @@ export async function renderViewer(app, slug, session) {
     setTimeout(() => {
       try {
         meshes.forEach((m) => m.geometry.computeBoundsTree());
-        features = extractFeatures(model);
+        baseFeatures = features = extractFeatures(model);
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(features.segments, 3));
         scene.add(new THREE.LineSegments(g, edgeMat));
-        const hg = new THREE.BufferGeometry(); // vlastní geometrie (drawRange) se sdílenými daty
-        hg.setAttribute('position', g.attributes.position);
-        hiLines = new THREE.LineSegments(hg, hiMat);
+        hiLines = new THREE.LineSegments(new THREE.BufferGeometry(), hiMat);
         hiLines.renderOrder = 998;
         hiLines.visible = false;
         scene.add(hiLines);
+        setHiSource(features.segments);
+        if (clipOn) scheduleSection();
         requestRender();
       } catch (e) {
         console.error(e);
-        features = { segments: new Float32Array(0), segChain: new Int32Array(0), chains: [], points: [] };
+        baseFeatures = features = { segments: new Float32Array(0), segChain: new Int32Array(0), chains: [], points: [] };
       }
       chip('');
       if (measuring && !sel.length) { renderResult(); cameraMoved = true; }
     }, 30);
   };
+  // zvýraznění hrany pod kurzorem čerpá ze všech hran (model + obrys řezu)
+  function setHiSource(segments) {
+    if (!hiLines) return;
+    hiLines.geometry.dispose();
+    const hg = new THREE.BufferGeometry();
+    hg.setAttribute('position', new THREE.BufferAttribute(segments, 3));
+    hiLines.geometry = hg;
+    hiLines.visible = false;
+    hiChain = -1;
+  }
   prepareFeatures();
 
   // --------------------------------------------------------------- výběr bodu
@@ -287,14 +307,27 @@ export async function renderViewer(app, slug, session) {
     ray.firstHitOnly = !clipOn;
     return ray.intersectObjects(meshes, false).find((h) => visibleSide(h.point)) || null;
   };
+  const capPoint = new THREE.Vector3();
   const isVisible = (p) => {
     if (!visibleSide(p)) return false;
     const dir = tmpV.copy(p).sub(camera.position);
     const dist = dir.length();
+    const tol = diag * 0.002 + dist * 0.002;
     visRay.set(camera.position, dir.normalize());
     visRay.near = 0; visRay.far = dist;
     const hit = firstHit(visRay);
-    return !hit || hit.distance >= dist - (diag * 0.002 + dist * 0.002);
+    if (hit && hit.distance < dist - tol) return false;
+    // zakrývá ho vyplněná plocha řezu? (paprsek projde rovinou řezu dovnitř materiálu dřív než k bodu)
+    if (clipOn && visRay.ray.intersectPlane(clip, capPoint)) {
+      const tCap = capPoint.distanceTo(camera.position);
+      if (tCap < dist - tol) {
+        visRay.far = Infinity;
+        const inside = firstHit(visRay);
+        if (inside && inside.face && inside.distance > tCap
+          && inside.face.normal.clone().transformDirection(inside.object.matrixWorld).dot(visRay.ray.direction) > 0) return false;
+      }
+    }
+    return true;
   };
 
   const RADII = { mouse: [14, 9], touch: [30, 20], reticle: [26, 16] };
@@ -341,7 +374,15 @@ export async function renderViewer(app, slug, session) {
       if (isVisible(c.p)) return { type: 'edge', p: c.p, chain: features.segChain[c.i] };
     }
 
-    // 3) plocha (rovina / válec / jiná)
+    // 3) plocha řezu (paprsek prošel rovinou řezu a dál narazil na vnitřek materiálu)
+    if (clipOn) {
+      const P = ray.intersectPlane(clip, new THREE.Vector3());
+      if (P && hit && hit.face && hit.distance > P.distanceTo(ray.origin)) {
+        const nW = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+        if (nW.dot(ray.direction) > 0) return { type: 'face', p: P, cap: true, plane: clip.clone() };
+      }
+    }
+    // 4) plocha (rovina / válec / jiná)
     return faceSnap();
   }
 
@@ -355,12 +396,14 @@ export async function renderViewer(app, slug, session) {
   const describe = (s) => {
     if (!s) return '';
     if (s.type === 'face') {
+      if (s.cap) return 'Plocha řezu';
       if (!s.mesh) return 'Plocha';
       const f = analyzer.analyze(s.mesh, s.faceIndex);
       return f.type === 'plane' ? 'Rovina' : f.type === 'cyl' ? `Válec · Ø ${formatMm(f.r * 2000)}` : 'Plocha';
     }
     if (s.type === 'vertex') return SNAP_NAMES.vertex; // vrchol patří více hranám
-    return features ? entityLabel(toEntity(s, { features, analyzer }), F).replace(/^(Kružnice|Oblouk)/, s.type === 'center' ? 'Střed · $1' : '$1') : SNAP_NAMES[s.type];
+    const inSection = s.chain !== undefined && features?.chains[s.chain]?.section ? ' (řez)' : '';
+    return features ? entityLabel(toEntity(s, { features, analyzer }), F).replace(/^(Kružnice|Oblouk)/, s.type === 'center' ? 'Střed · $1' : '$1') + inSection : SNAP_NAMES[s.type];
   };
 
   // ----------------------------------------------------------------- měření
@@ -575,32 +618,123 @@ export async function renderViewer(app, slug, session) {
   // ------------------------------------------------------------- řez – ovládání
   const secBar = $('v-section');
   const secRange = $('sec-range');
+  const ruIn = $('sec-ru'), rvIn = $('sec-rv');
   let secAxis = 'z', secFlip = false;
+  const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+  const ROT_AXES = { x: ['y', 'z'], y: ['x', 'z'], z: ['x', 'y'] }; // natáčí se kolem dvou zbylých os
+  const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => new THREE.Vector3(
+    k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z));
+  const fmtDeg = (v) => `${(+v).toLocaleString('cs-CZ', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}°`;
+
+  // vyplnění řezu (víčko) – stencil: počítá, kde paprsek „vězí“ uvnitř materiálu
+  const stencilBase = { depthWrite: false, depthTest: false, colorWrite: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc };
+  const backStencil = new THREE.MeshBasicMaterial({ ...stencilBase, side: THREE.BackSide, clippingPlanes: [clip],
+    stencilFail: THREE.IncrementWrapStencilOp, stencilZFail: THREE.IncrementWrapStencilOp, stencilZPass: THREE.IncrementWrapStencilOp });
+  const frontStencil = new THREE.MeshBasicMaterial({ ...stencilBase, side: THREE.FrontSide, clippingPlanes: [clip],
+    stencilFail: THREE.DecrementWrapStencilOp, stencilZFail: THREE.DecrementWrapStencilOp, stencilZPass: THREE.DecrementWrapStencilOp });
+  const stencilMeshes = [];
+  meshes.forEach((m) => {
+    for (const mat of [backStencil, frontStencil]) {
+      const sm = new THREE.Mesh(m.geometry, mat);
+      sm.renderOrder = 1; sm.visible = false; sm.raycast = () => {};
+      m.add(sm); stencilMeshes.push(sm);
+    }
+  });
+  const cap = new THREE.Mesh(new THREE.PlaneGeometry(diag * 4, diag * 4), new THREE.MeshStandardMaterial({
+    color: 0xd47a72, metalness: 0.05, roughness: 0.8, side: THREE.DoubleSide,
+    stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+  }));
+  cap.renderOrder = 2; cap.visible = false; cap.raycast = () => {};
+  cap.onAfterRender = (r) => r.clearStencil();
+  scene.add(cap);
+
+  // obrys řezu (čáry + prvky pro měření)
+  const computeSection = createSectionComputer(meshes, analyzer, diag);
+  const secLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x5b1a14 }));
+  secLines.renderOrder = 3; secLines.visible = false;
+  scene.add(secLines);
+  let secRaf = 0;
+  function scheduleSection() {
+    cancelAnimationFrame(secRaf);
+    secRaf = requestAnimationFrame(() => {
+      if (!clipOn || !baseFeatures) return;
+      const sec = computeSection(clip);
+      secLines.geometry.dispose();
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(sec.segments, 3));
+      secLines.geometry = g;
+      features = mergeFeatures(baseFeatures, sec);
+      setHiSource(features.segments);
+      cameraMoved = true;
+      requestRender();
+    });
+  }
+  function mergeFeatures(a, b) {
+    const off = a.chains.length, segOff = a.segments.length / 6;
+    const segments = new Float32Array(a.segments.length + b.segments.length);
+    segments.set(a.segments); segments.set(b.segments, a.segments.length);
+    return {
+      segments,
+      segChain: Int32Array.from([...a.segChain, ...Array.from(b.segChain, (c) => c + off)]),
+      chains: [...a.chains, ...b.chains.map((ch) => ({ ...ch, start: ch.start + segOff }))],
+      points: [...a.points, ...b.points.map((p) => ({ ...p, chain: p.chain + off }))],
+    };
+  }
+
+  function sectionNormal() {
+    const n = AXES[secAxis].clone();
+    const [u, v] = ROT_AXES[secAxis];
+    n.applyAxisAngle(AXES[u], THREE.MathUtils.degToRad(+ruIn.value));
+    n.applyAxisAngle(AXES[v], THREE.MathUtils.degToRad(+rvIn.value));
+    return n.normalize();
+  }
   const updateClip = () => {
-    const i = 'xyz'.indexOf(secAxis);
-    const lo = box.min.getComponent(i), hi = box.max.getComponent(i);
+    const n = sectionNormal();
+    const proj = corners.map((c) => c.dot(n));
+    const lo = Math.min(...proj), hi = Math.max(...proj);
     const pos = lo + (hi - lo) * (secRange.value / 1000);
-    const n = new THREE.Vector3().setComponent(i, secFlip ? 1 : -1);
-    clip.setFromNormalAndCoplanarPoint(n, new THREE.Vector3().setComponent(i, pos));
-    $('sec-val').textContent = `${secAxis.toUpperCase()} = ${formatMm(pos * 1000)}`;
+    clip.setFromNormalAndCoplanarPoint(secFlip ? n.clone() : n.clone().negate(), n.clone().multiplyScalar(pos));
+    // víčko leží v rovině řezu u středu modelu
+    clip.projectPoint(center, cap.position);
+    cap.lookAt(cap.position.clone().add(clip.normal));
+    const rotated = +ruIn.value !== 0 || +rvIn.value !== 0;
+    $('sec-val').textContent = rotated
+      ? `Posun ${formatMm((pos - center.dot(n)) * 1000)} mm · natočení ${fmtDeg(ruIn.value)} / ${fmtDeg(rvIn.value)}`
+      : `${secAxis.toUpperCase()} = ${formatMm(pos * 1000)} mm`;
+    $('sec-ru-v').textContent = fmtDeg(ruIn.value);
+    $('sec-rv-v').textContent = fmtDeg(rvIn.value);
+    const [u, v] = ROT_AXES[secAxis];
+    $('sec-ru-l').textContent = `Kolem ${u.toUpperCase()}`;
+    $('sec-rv-l').textContent = `Kolem ${v.toUpperCase()}`;
+    scheduleSection();
     requestRender();
     cameraMoved = true;
+  };
+  const setSection = (on) => {
+    setClip(on);
+    cap.visible = secLines.visible = on;
+    stencilMeshes.forEach((m) => (m.visible = on));
+    if (on) updateClip();
+    else { features = baseFeatures; if (baseFeatures) setHiSource(baseFeatures.segments); cameraMoved = true; }
   };
   $('btn-section').onclick = () => {
     const on = secBar.hidden;
     secBar.hidden = !on;
     $('btn-section').classList.toggle('active', on);
-    if (on) updateClip();
-    setClip(on);
+    setSection(on);
   };
   secBar.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.ax) { secAxis = b.dataset.ax; secBar.querySelectorAll('[data-ax]').forEach((x) => x.classList.toggle('on', x === b)); }
     if (b.hasAttribute('data-flip')) secFlip = !secFlip;
+    if (b.hasAttribute('data-rot')) { $('sec-rot').hidden = !$('sec-rot').hidden; b.classList.toggle('on', !$('sec-rot').hidden); }
+    if (b.id === 'sec-rot-reset') { ruIn.value = 0; rvIn.value = 0; }
     updateClip();
   });
-  secRange.addEventListener('input', updateClip);
+  for (const el of [secRange, ruIn, rvIn]) el.addEventListener('input', updateClip);
 
   // ---------------------------------------------------------------- rozměry
   let va = null; // objem a povrch – spočítá se až při prvním otevření
@@ -688,7 +822,7 @@ export async function renderViewer(app, slug, session) {
 
   if (location.search.includes('debug')) {
     window.__viewer = { get features() { return features; }, pick, toScreen, camera, controls, startMeasuring, addSelection, homeView,
-      get sel() { return sel; }, get result() { return result; }, get hover() { return hover; }, meshes, analyzer,
+      get sel() { return sel; }, get result() { return result; }, get hover() { return hover; }, meshes, analyzer, clip,
       get arProxy() { return document.querySelector('.ar-proxy'); } };
   }
 

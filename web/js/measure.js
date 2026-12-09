@@ -170,6 +170,10 @@ export function toEntity(snap, { features, analyzer }) {
       if (ch && ch.center) return { ...circleEntity(ch, tap), chain: snap.chain };
       return { kind: 'point', p: tap, tap, what: 'Bod na hraně', len: ch?.length, chain: snap.chain };
     case 'face': {
+      if (snap.cap) { // vyplněná plocha řezu = rovina řezu
+        const n = snap.plane.normal.clone().normalize();
+        return { kind: 'plane', n, p: tap.clone(), area: null, tap, what: 'Plocha řezu' };
+      }
       if (!snap.mesh || !analyzer) return { kind: 'point', p: tap, tap, what: 'Bod na ploše' };
       const f = analyzer.analyze(snap.mesh, snap.faceIndex);
       if (f.type === 'plane') return { kind: 'plane', n: f.n.clone(), p: f.p.clone(), area: f.single ? null : f.area, tap, face: f };
@@ -190,7 +194,7 @@ export function entityLabel(e, f) {
     case 'point': return e.what || 'Bod';
     case 'circle': return e.arc ? `Oblouk R ${f.mm(e.r * MM)}` : `Kružnice Ø ${f.mm(e.r * 2 * MM)}`;
     case 'line': return `Hrana ${f.mm(e.len * MM)}`;
-    case 'plane': return 'Rovina';
+    case 'plane': return e.what || 'Rovina';
     case 'cyl': return `Válec Ø ${f.mm(e.r * 2 * MM)}`;
     default: return 'Plocha';
   }
@@ -371,7 +375,7 @@ function single(e, f) {
       break;
     }
     case 'plane': {
-      R.title = 'Rovinná plocha'; R.value = e.area ? f.area(e.area) : '';
+      R.title = e.what || 'Rovinná plocha'; R.value = e.area ? f.area(e.area) : '';
       const ax = axisName(e.n);
       R.rows.push(['Normála', ax ? `kolmá k ose ${ax}` : `${f.num(e.n.x)} / ${f.num(e.n.y)} / ${f.num(e.n.z)}`]);
       break;
