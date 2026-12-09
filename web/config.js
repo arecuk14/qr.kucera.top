@@ -8,7 +8,7 @@ window.APP_CONFIG = {
   SUPABASE_ANON_KEY: 'sb_publishable_BxW9M8Qil4rZsckR1gb9rw_xdqUlGjB',
 
   // Adresa, na kterou budou mířit QR kódy (i když web zkoušíte lokálně)
-  PUBLIC_BASE_URL: 'https://qr.kucera.top',
+  PUBLIC_BASE_URL: 'https://www.qr.kucera.top',
 
   BUCKET: 'models',
 };

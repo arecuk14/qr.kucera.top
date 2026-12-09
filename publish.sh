@@ -3,7 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(pwd)
-DOMAIN=qr.kucera.top
+# doména = adresa z web/config.js (PUBLIC_BASE_URL), aby QR kódy a GitHub Pages vždy seděly
+DOMAIN=$(sed -nE "s#.*PUBLIC_BASE_URL: *'https?://([^/']+).*#\1#p" web/config.js)
+[ -n "$DOMAIN" ] || { echo "V web/config.js chybí PUBLIC_BASE_URL"; exit 1; }
 REMOTE=$(git remote get-url origin)
 NAME=$(git config user.name); EMAIL=$(git config user.email)
 SRC=$(git rev-parse --short HEAD 2>/dev/null || echo local)

@@ -133,20 +133,27 @@ git add . && git commit -m "popis změny" && git push   # uloží zdrojový kód
 ```
 
 Nastavení (už provedeno): *Settings → Pages → Source: Deploy from a branch → `gh-pages` / root*,
-*Custom domain:* `qr.kucera.top`.
+*Custom domain:* **`www.qr.kucera.top`** (HTTPS certifikát vydán, *Enforce HTTPS* zapnuto).
 
-**DNS** – u správce domény kucera.top přidej záznam:
+**Doména se bere z `web/config.js` → `PUBLIC_BASE_URL`.** Na tu adresu vedou QR kódy a stejnou doménu
+`publish.sh` nastaví GitHub Pages – musí sedět i s DNS.
 
-| Typ | Název | Hodnota |
-|-----|-------|---------|
-| CNAME | `qr` | `arecuk14.github.io` |
+**DNS u Spaceship** (správce domény kucera.top):
 
-Po ověření domény (minuty až hodiny) zaškrtni v *Settings → Pages* **Enforce HTTPS**.
+| Typ | Host | Hodnota | Stav |
+|-----|------|---------|------|
+| CNAME | `www.qr` | `arecuk14.github.io` | ✅ hotovo – web běží na `https://www.qr.kucera.top` |
+| CNAME | `qr` | `arecuk14.github.io` | volitelné – jen pokud chceš kratší adresu bez `www` |
+
+Chceš kratší `qr.kucera.top` (bez www)? Přidej druhý záznam, počkej, až se projeví (`dig qr.kucera.top`),
+pak v `web/config.js` nastav `PUBLIC_BASE_URL: 'https://qr.kucera.top'`, spusť `./publish.sh` a v *Settings → Pages*
+počkej na nový certifikát. QR kódy se adresou z configu generují vždy znovu – už vytištěné kódy ale vedou
+na adresu, která v nich byla.
 
 Poznámky:
 - Repozitář je veřejný (GitHub Pages na free účtu). V kódu nejsou tajemství – anon klíč Supabase je veřejný,
   data chrání přihlášení + RLS a modely jsou v soukromém úložišti Supabase.
-- Web počítá s během v kořeni domény (`https://qr.kucera.top/`), adresa `arecuk14.github.io/qr.kucera.top/` nefunguje.
+- Web počítá s během v kořeni domény (`https://www.qr.kucera.top/`), adresa `arecuk14.github.io/qr.kucera.top/` nefunguje.
 - Adresy `/v/<díl>` vrací technicky stav 404 – prohlížeče ani čtečky QR to neřeší.
 - `_headers` GitHub ignoruje (noindex je i v `index.html`).
 - Chceš automatické nasazení po každém `git push`? Spusť v Terminálu `gh auth refresh -h github.com -s workflow`
@@ -305,6 +312,11 @@ dokud ho v dashboardu Supabase neprobudíš (*Restore project*). Při běžném 
 pokud web nebudeš týdny používat a potřebuješ jistotu, je to důvod pro Supabase Pro (25 $/měsíc).
 
 # Řešení problémů
+
+- **„Stránku nelze otevřít, protože nelze nalézt server“ / Chrome nic nenačte:** adresa nemá DNS záznam. Zkontroluj, že
+  QR kód (a adresa v prohlížeči) vede na doménu, která má záznam u Spaceship (`www.qr.kucera.top`). Když Chrome
+  dál hlásí chybu, i když Safari funguje, má v mezipaměti starou odpověď: otevři `chrome://net-internals/#dns` →
+  *Clear host cache*, případně v *Nastavení → Ochrana soukromí → Používat zabezpečené DNS* zkus jiného poskytovatele.
 
 - **„Kopírovat obrázek“ nefunguje:** použij Chrome nebo Edge na `https://` (ne `http://`). Záloha: *Stáhnout PNG*
   a ve výkresu *Vložit → Obrázek*.
