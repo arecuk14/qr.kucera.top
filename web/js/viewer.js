@@ -1,0 +1,592 @@
+// 3D prohlížeč: Three.js (otáčení, hrany, měření s přichytáváním jako v SolidWorksu)
+// + skrytý <model-viewer> jen pro AR (Android WebXR/Scene Viewer, iPhone Quick Look).
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+import { supabase, BUCKET } from './supabase.js';
+import { esc, formatMm, formatDims } from './ui.js';
+import { extractFeatures } from './edges.js';
+
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
+
+const MODEL_VIEWER_URL = 'https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js';
+const SIGNED_URL_TTL = 6 * 60 * 60;
+
+const SNAP_NAMES = {
+  center: 'Střed kružnice',
+  vertex: 'Vrchol',
+  mid: 'Střed hrany',
+  edge: 'Hrana',
+  face: 'Plocha',
+};
+
+const ICONS = {
+  measure: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
+  dims: '<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 22V12M21 7l-9 5-9-5"/>',
+  reset: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  ar: '<path d="M12 2l8 4.5v9L12 20l-8-4.5v-9z"/><path d="M12 11l8-4.5M12 11v9M12 11L4 6.5"/>',
+};
+const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+
+export async function renderViewer(app, slug) {
+  document.body.className = 'page-viewer';
+  app.innerHTML = `
+    <div class="viewer">
+      <header class="v-top">
+        <a href="/" class="v-back" aria-label="Přehled dílů">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </a>
+        <div class="v-title"><div class="v-name">Načítám…</div><div class="v-sub"></div></div>
+      </header>
+
+      <div class="v-stage" id="stage">
+        <canvas id="c3d"></canvas>
+        <div class="v-overlay" id="overlay">
+          <svg class="v-triad" id="triad" viewBox="-30 -30 60 60" aria-hidden="true">
+            <line id="ax-x" class="ax x"/><line id="ax-y" class="ax y"/><line id="ax-z" class="ax z"/>
+            <text id="tx-x" class="x">X</text><text id="tx-y" class="y">Y</text><text id="tx-z" class="z">Z</text>
+          </svg>
+          <div class="reticle" id="reticle" hidden><i></i></div>
+          <div class="snap" id="snap" hidden><i></i><span></span></div>
+          <div class="m-pt" id="mp1" hidden>1</div>
+          <div class="m-pt" id="mp2" hidden>2</div>
+          <div class="m-label" id="mlabel" hidden></div>
+        </div>
+        <div class="v-progress" id="progress"><div></div></div>
+        <div class="v-chip" id="chip" hidden></div>
+      </div>
+
+      <div class="v-msg" id="v-msg" hidden></div>
+      <div class="v-views" id="v-views" hidden>
+        <button data-view="iso">Izometrie</button><button data-view="front">Zepředu</button>
+        <button data-view="top">Shora</button><button data-view="right">Zprava</button><button data-view="back">Zezadu</button>
+      </div>
+      <div class="v-panel" id="v-panel" hidden></div>
+
+      <footer class="v-bar">
+        <button class="vbtn" id="btn-measure">${icon('measure')}<span>Měřit</span></button>
+        <button class="vbtn" id="btn-dims">${icon('dims')}<span>Rozměry</span></button>
+        <button class="vbtn" id="btn-reset">${icon('reset')}<span>Pohledy</span></button>
+        <button class="vbtn vbtn-ar" id="btn-ar" hidden>${icon('ar')}<span>Zobrazit v AR</span></button>
+      </footer>
+    </div>`;
+
+  const $ = (id) => document.getElementById(id);
+  const msg = (html) => { $('v-msg').innerHTML = html; $('v-msg').hidden = !html; $('progress').hidden = Boolean(html); };
+  const chip = (text) => { $('chip').textContent = text || ''; $('chip').hidden = !text; };
+
+  // --------------------------------------------------------------- data dílu
+  const { data: part, error } = await supabase.from('parts').select('*').eq('slug', slug).maybeSingle();
+  if (error) return msg(`Chyba načítání: ${esc(error.message)}`);
+  if (!part) { app.querySelector('.v-name').textContent = 'Díl nenalezen'; return msg(`Díl <b>${esc(slug)}</b> neexistuje nebo byl smazán.`); }
+  app.querySelector('.v-name').textContent = part.name;
+  app.querySelector('.v-sub').textContent = `rev. ${part.revision}${part.dims_mm ? ` · ${part.dims_mm}` : ''}`;
+  document.title = `${part.name} – QR modely`;
+  if (!part.file_path) return msg('K dílu zatím není nahraný model.');
+
+  const { data: signed, error: sErr } = await supabase.storage.from(BUCKET).createSignedUrl(part.file_path, SIGNED_URL_TTL);
+  if (sErr) return msg(`Model nejde stáhnout: ${esc(sErr.message)}`);
+  const modelUrl = signed.signedUrl;
+
+  // ------------------------------------------------------------------ scéna
+  const stage = $('stage');
+  const canvas = $('c3d');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 0.6));
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.001, 1000);
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.12;
+  controls.screenSpacePanning = true;
+
+  let dirty = true;
+  let cameraMoved = false;
+  const requestRender = () => { dirty = true; };
+  controls.addEventListener('change', () => { requestRender(); cameraMoved = true; });
+
+  const resize = () => {
+    const { clientWidth: w, clientHeight: h } = stage;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(h, 1);
+    camera.updateProjectionMatrix();
+    fatMats.forEach((m) => m.resolution.set(w, h));
+    requestRender();
+  };
+  const fatMats = [];
+  new ResizeObserver(resize).observe(stage);
+
+  // ------------------------------------------------------------- načtení GLB
+  const loader = new GLTFLoader();
+  loader.setDRACOLoader(new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/'));
+  let gltf;
+  try {
+    gltf = await loader.loadAsync(modelUrl);
+  } catch (e) {
+    console.error(e);
+    return msg('Model se nepodařilo načíst.');
+  }
+  const model = gltf.scene;
+  const meshes = [];
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    meshes.push(o);
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    mats.forEach((m) => { m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 1; m.side = THREE.DoubleSide; });
+  });
+  scene.add(model);
+  model.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const diag = size.length() || 1;
+  camera.near = diag / 500;
+  camera.far = diag * 100;
+  controls.minDistance = diag * 0.02;
+  controls.maxDistance = diag * 20;
+
+  // standardní pohledy (osa Y nahoru jako v SolidWorksu)
+  const VIEWS = {
+    iso: new THREE.Vector3(1, 0.8, 1.15),
+    front: new THREE.Vector3(0, 0, 1),
+    top: new THREE.Vector3(0, 1, 0.0001),
+    right: new THREE.Vector3(1, 0, 0),
+    back: new THREE.Vector3(0, 0, -1),
+  };
+  let camAnim = null;
+  const homeView = (name = 'iso', animate = false) => {
+    const vfov = THREE.MathUtils.degToRad(camera.fov);
+    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
+    const dist = (diag / 2) / Math.sin(Math.min(vfov, hfov) / 2) * 0.9; // celý díl se vejde i na výšku telefonu
+    const to = center.clone().addScaledVector(VIEWS[name].clone().normalize(), dist);
+    if (animate) {
+      camAnim = { p0: camera.position.clone(), p1: to, t0: controls.target.clone(), t1: center.clone(), start: performance.now(), dur: 380 };
+    } else {
+      camera.position.copy(to);
+      controls.target.copy(center);
+      controls.update();
+    }
+    camera.updateProjectionMatrix();
+    requestRender();
+  };
+  resize();
+  homeView();
+  $('progress').hidden = true;
+
+  // ---------------------------------------------- hrany + data pro přichytávání
+  let features = null;
+  const edgeMat = new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.55 });
+  const hiMat = new THREE.LineBasicMaterial({ color: 0xf97316, depthTest: false, transparent: true });
+  let hiLines = null;
+
+  const prepareFeatures = () => {
+    chip('Připravuji hrany pro měření…');
+    setTimeout(() => {
+      try {
+        meshes.forEach((m) => m.geometry.computeBoundsTree());
+        features = extractFeatures(model);
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(features.segments, 3));
+        const edges = new THREE.LineSegments(g, edgeMat);
+        scene.add(edges);
+        const hg = new THREE.BufferGeometry(); // vlastní geometrie (drawRange) se sdílenými daty
+        hg.setAttribute('position', g.attributes.position);
+        hiLines = new THREE.LineSegments(hg, hiMat);
+        hiLines.renderOrder = 998;
+        hiLines.visible = false;
+        scene.add(hiLines);
+        requestRender();
+      } catch (e) {
+        console.error(e);
+        features = { segments: new Float32Array(0), segChain: new Int32Array(0), chains: [], points: [] };
+      }
+      chip('');
+      if (measuring && !points.length) { measurePanel(`<div class="p-label">${hintFirst()}</div>`); cameraMoved = true; }
+    }, 30);
+  };
+  prepareFeatures();
+
+  // --------------------------------------------------------------- výběr bodu
+  const raycaster = new THREE.Raycaster();
+  raycaster.firstHitOnly = true;
+  const visRay = new THREE.Raycaster();
+  visRay.firstHitOnly = true;
+  const ndc = new THREE.Vector2();
+  const tmpV = new THREE.Vector3();
+  const segA = new THREE.Vector3(), segB = new THREE.Vector3(), onSeg = new THREE.Vector3(), onRay = new THREE.Vector3();
+
+  const toScreen = (p, out = {}) => {
+    tmpV.copy(p).project(camera);
+    out.x = (tmpV.x + 1) / 2 * stage.clientWidth;
+    out.y = (1 - tmpV.y) / 2 * stage.clientHeight;
+    out.behind = tmpV.z > 1;
+    return out;
+  };
+
+  const isVisible = (p) => {
+    const dir = tmpV.copy(p).sub(camera.position);
+    const dist = dir.length();
+    visRay.set(camera.position, dir.normalize());
+    visRay.near = 0; visRay.far = dist;
+    const hit = visRay.intersectObjects(meshes, false)[0];
+    return !hit || hit.distance >= dist - (diag * 0.002 + dist * 0.002);
+  };
+
+  const RADII = { mouse: [14, 9], touch: [30, 20], reticle: [26, 16] };
+  function pick(clientX, clientY, mode = 'mouse') {
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left, sy = clientY - rect.top;
+    ndc.set(sx / rect.width * 2 - 1, -(sy / rect.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const hit = raycaster.intersectObjects(meshes, false)[0] || null;
+    if (!features) return hit ? { type: 'face', p: hit.point.clone() } : null;
+
+    const [R_PT, R_EDGE] = RADII[mode] || RADII.mouse;
+    const scr = {};
+
+    // 1) body: střed kružnice, vrchol, střed hrany
+    const cands = [];
+    for (const pt of features.points) {
+      toScreen(pt.p, scr);
+      if (scr.behind) continue;
+      const d = Math.hypot(scr.x - sx, scr.y - sy);
+      if (d < R_PT) cands.push({ pt, score: d - (pt.type === 'mid' ? 0 : 4) });
+    }
+    cands.sort((a, b) => a.score - b.score);
+    for (const c of cands.slice(0, 8)) {
+      if (isVisible(c.pt.p)) return { type: c.pt.type, p: c.pt.p.clone(), chain: c.pt.chain };
+    }
+
+    // 2) bod na hraně (nejbližší místo hrany k paprsku)
+    const ray = raycaster.ray;
+    const pxWorld = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / rect.height;
+    const segs = features.segments;
+    const edgeC = [];
+    for (let i = 0, n = segs.length / 6; i < n; i++) {
+      segA.fromArray(segs, i * 6); segB.fromArray(segs, i * 6 + 3);
+      const d2 = ray.distanceSqToSegment(segA, segB, onRay, onSeg);
+      const depth = onRay.distanceTo(ray.origin);
+      const lim = R_EDGE * pxWorld * depth;
+      if (d2 < lim * lim) edgeC.push({ i, p: onSeg.clone(), px: Math.sqrt(d2) / (pxWorld * depth) });
+    }
+    edgeC.sort((a, b) => a.px - b.px);
+    for (const c of edgeC.slice(0, 6)) {
+      if (isVisible(c.p)) return { type: 'edge', p: c.p, chain: features.segChain[c.i] };
+    }
+
+    // 3) plocha
+    return hit ? { type: 'face', p: hit.point.clone() } : null;
+  }
+
+  const chainInfo = (chainIdx) => {
+    const ch = features?.chains[chainIdx];
+    if (!ch) return '';
+    if (ch.type === 'circle') return `Ø ${formatMm(ch.r * 2000)} mm`;
+    if (ch.type === 'arc') return `R ${formatMm(ch.r * 1000)} mm`;
+    if (ch.type === 'line') return `délka ${formatMm(ch.length * 1000)} mm`;
+    return '';
+  };
+  const describe = (s) => {
+    if (!s) return '';
+    const extra = s.chain !== undefined && s.type !== 'vertex' ? chainInfo(s.chain) : ''; // vrchol patří více hranám
+    return `${SNAP_NAMES[s.type]}${extra ? ` · ${extra}` : ''}`;
+  };
+
+  // ----------------------------------------------------------------- měření
+  let measuring = false;
+  let points = [];      // [{p, type, chain}]
+  let hover = null;
+  const measureGroup = new THREE.Group();
+  measureGroup.renderOrder = 999;
+  scene.add(measureGroup);
+
+  const panel = $('v-panel');
+  let panelMode = null;
+  const setPanel = (html, mode = 'measure') => { panelMode = html ? mode : null; panel.innerHTML = html; panel.hidden = !html; };
+  const coarse = matchMedia('(pointer: coarse)').matches; // telefon / tablet
+  const hintFirst = () => coarse
+    ? 'Posuňte model tak, aby <b>první bod</b> byl pod křížkem (nebo na něj klepněte)'
+    : 'Klikněte na <b>první bod</b> – přichytí se ke středu kružnice, vrcholu nebo hraně';
+  const hintSecond = () => coarse ? 'Teď <b>druhý bod</b> pod křížek (nebo klepnutím)' : 'Klikněte na <b>druhý bod</b>';
+  // panel měření; na telefonu s tlačítkem „Přidat bod“ pod zaměřovacím křížkem
+  const measurePanel = (body) => {
+    setPanel(`${body}${coarse ? `<div class="p-actions">
+      <button class="btn primary" id="p-add"><b>＋</b> Přidat bod pod křížkem</button></div>` : ''}`);
+    const add = $('p-add');
+    if (add) add.onclick = () => {
+      if (!hover) { flashPanelHint(); return; }
+      addPoint(hover);
+    };
+  };
+  const flashPanelHint = () => {
+    const el = panel.querySelector('.p-label');
+    if (el) { el.innerHTML = 'Pod křížkem není model – posuňte ho dvěma prsty'; el.classList.add('warn'); }
+  };
+
+  function startMeasuring() {
+    measuring = true;
+    $('btn-measure').classList.add('active');
+    $('btn-dims').classList.remove('active');
+    clearMeasure();
+    measurePanel(`<div class="p-label">${features ? hintFirst() : 'Připravuji hrany…'}</div>`);
+    $('reticle').hidden = !coarse;
+    cameraMoved = true;
+    requestRender();
+  }
+  function stopMeasuring() {
+    measuring = false;
+    $('btn-measure').classList.remove('active');
+    clearMeasure();
+    showHover(null);
+    $('reticle').hidden = true;
+    if (panelMode === 'measure') setPanel('');
+  }
+  function clearMeasure() {
+    points = [];
+    measureGroup.children.forEach((l) => { l.geometry.dispose(); fatMats.splice(fatMats.indexOf(l.material), 1); l.material.dispose(); });
+    measureGroup.clear();
+    ['mp1', 'mp2', 'mlabel'].forEach((id) => ($(id).hidden = true));
+    requestRender();
+  }
+
+  // tlusté čáry (px), vždy navrchu
+  const lineObj = (a, b, color, dashed) => {
+    const g = new LineGeometry().setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+    const mat = new LineMaterial({
+      color, linewidth: dashed ? 2.5 : 3.5, dashed, dashSize: diag / 70, gapSize: diag / 110,
+      depthTest: false, transparent: true, opacity: dashed ? 0.95 : 1,
+    });
+    mat.resolution.set(stage.clientWidth, stage.clientHeight);
+    fatMats.push(mat);
+    const l = new Line2(g, mat);
+    if (dashed) l.computeLineDistances();
+    l.renderOrder = 999;
+    return l;
+  };
+
+  function addPoint(s) {
+    if (points.length === 1 && points[0].p.distanceTo(s.p) < diag * 1e-6) return; // stejný bod podruhé
+    if (points.length === 2) clearMeasure();
+    points.push(s);
+    if (points.length === 1) {
+      measurePanel(`<div class="p-pt1"><b>Bod 1:</b> ${esc(describe(s))}</div><div class="p-label">${hintSecond()}</div>`);
+      requestRender();
+      return;
+    }
+    const [A, B] = points;
+    const a = A.p, b = B.p;
+    const dx = (b.x - a.x) * 1000, dy = (b.y - a.y) * 1000, dz = (b.z - a.z) * 1000;
+    const dist = Math.hypot(dx, dy, dz);
+
+    // čára + složky X (červená), Y (zelená), Z (modrá) jako v SolidWorksu
+    const px = new THREE.Vector3(b.x, a.y, a.z);
+    const py = new THREE.Vector3(b.x, b.y, a.z);
+    measureGroup.add(lineObj(a, b, 0xef4444, false));
+    if (Math.abs(dx) > 1e-6) measureGroup.add(lineObj(a, px, 0xdc2626, true));
+    if (Math.abs(dy) > 1e-6) measureGroup.add(lineObj(px, py, 0x16a34a, true));
+    if (Math.abs(dz) > 1e-6) measureGroup.add(lineObj(py, b, 0x2563eb, true));
+
+    $('mlabel').textContent = `${formatMm(dist)} mm`;
+    const abs = (v) => formatMm(Math.abs(v));
+    measurePanel(`
+      <button class="p-close" id="p-clear" aria-label="Zrušit měření">×</button>
+      <div class="p-value">${formatMm(dist)} mm</div>
+      <div class="p-xyz">
+        <span class="x"><i>ΔX</i>${abs(dx)}</span>
+        <span class="y"><i>ΔY</i>${abs(dy)}</span>
+        <span class="z"><i>ΔZ</i>${abs(dz)}</span>
+      </div>
+      <div class="p-from">${esc(describe(A))} → ${esc(describe(B))}</div>`);
+    $('p-clear').onclick = () => { clearMeasure(); measurePanel(`<div class="p-label">${hintFirst()}</div>`); showHover(hover); };
+    showHover(hover);
+    requestRender();
+  }
+
+  const snapEl = $('snap');
+  let hiChain = -1;
+  function showHover(s) {
+    hover = s;
+    const chainIdx = s && s.chain !== undefined ? s.chain : -1;
+    if (hiLines && chainIdx !== hiChain) {
+      hiChain = chainIdx;
+      const ch = chainIdx >= 0 ? features.chains[chainIdx] : null;
+      hiLines.visible = Boolean(ch);
+      if (ch) hiLines.geometry.setDrawRange(ch.start * 2, ch.count * 2);
+      requestRender();
+    }
+    snapEl.className = `snap ${s ? s.type : ''}${points.length === 2 ? ' quiet' : ''}`;
+    snapEl.querySelector('span').textContent = describe(s);
+    if (s) place(snapEl, s.p); else snapEl.hidden = true;
+    $('reticle').classList.toggle('locked', Boolean(s && s.type !== 'face'));
+  }
+  // zaměřovací kříž: přichycení pod středem obrazovky po každém pohybu kamery
+  let lastReticle = 0;
+  const updateReticle = () => {
+    if (!measuring || !coarse || !features) return;
+    const rect = canvas.getBoundingClientRect();
+    showHover(pick(rect.left + rect.width / 2, rect.top + rect.height / 2, 'reticle'));
+  };
+
+  // klepnutí vs. otáčení
+  let down = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    down = e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!measuring || !down || !e.isPrimary) return;
+    const tap = Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8 && performance.now() - down.t < 600;
+    down = null;
+    if (!tap) return;
+    const s = pick(e.clientX, e.clientY, e.pointerType === 'mouse' ? 'mouse' : 'touch');
+    if (!s) { flashPanelHint(); return; }
+    addPoint(s);
+    if (coarse) cameraMoved = true; // kříž znovu ukáže, co je pod ním
+  });
+  // myš: náhled přichycení při pohybu
+  let moveRaf = 0;
+  canvas.addEventListener('pointermove', (e) => {
+    if (!measuring || e.pointerType !== 'mouse' || e.buttons) return;
+    cancelAnimationFrame(moveRaf);
+    moveRaf = requestAnimationFrame(() => showHover(pick(e.clientX, e.clientY, 'mouse')));
+  });
+  canvas.addEventListener('pointerleave', (e) => measuring && e.pointerType === 'mouse' && showHover(null));
+
+  $('btn-measure').onclick = () => (measuring ? stopMeasuring() : startMeasuring());
+
+  // ---------------------------------------------------------------- rozměry
+  $('btn-dims').onclick = () => {
+    if (panelMode === 'dims') { setPanel(''); $('btn-dims').classList.remove('active'); return; }
+    stopMeasuring();
+    $('btn-dims').classList.add('active');
+    setPanel(`<div class="p-label">Obalové rozměry</div>
+      <div class="p-xyz big">
+        <span class="x"><i>X</i>${formatMm(size.x * 1000)}</span>
+        <span class="y"><i>Y</i>${formatMm(size.y * 1000)}</span>
+        <span class="z"><i>Z</i>${formatMm(size.z * 1000)}</span>
+      </div><div class="p-label">mm</div>`, 'dims');
+  };
+  const viewsBar = $('v-views');
+  $('btn-reset').onclick = () => {
+    viewsBar.hidden = !viewsBar.hidden;
+    $('btn-reset').classList.toggle('active', !viewsBar.hidden);
+  };
+  viewsBar.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-view]');
+    if (!b) return;
+    homeView(b.dataset.view, true);
+    viewsBar.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+
+  // ------------------------------------------------------------- vykreslování
+  const scr = {};
+  function place(el, p) {
+    toScreen(p, scr);
+    el.style.transform = `translate(${scr.x}px, ${scr.y}px)`;
+    el.hidden = scr.behind;
+  }
+  const triadAxes = [
+    ['x', new THREE.Vector3(1, 0, 0)], ['y', new THREE.Vector3(0, 1, 0)], ['z', new THREE.Vector3(0, 0, 1)],
+  ];
+  const updateOverlay = () => {
+    if (points[0]) place($('mp1'), points[0].p);
+    if (points[1]) {
+      place($('mp2'), points[1].p);
+      place($('mlabel'), tmpMid.copy(points[0].p).lerp(points[1].p, 0.5));
+    }
+    if (hover) place(snapEl, hover.p);
+    // osový kříž
+    for (const [k, v] of triadAxes) {
+      const d = v.clone().transformDirection(camera.matrixWorldInverse);
+      const x = d.x * 20, y = -d.y * 20;
+      const line = $(`ax-${k}`);
+      line.setAttribute('x1', 0); line.setAttribute('y1', 0); line.setAttribute('x2', x); line.setAttribute('y2', y);
+      const t = $(`tx-${k}`);
+      t.setAttribute('x', x * 1.32); t.setAttribute('y', y * 1.32 + 3.5);
+    }
+  };
+  const tmpMid = new THREE.Vector3();
+
+  renderer.setAnimationLoop(() => {
+    if (camAnim) {
+      const k = Math.min(1, (performance.now() - camAnim.start) / camAnim.dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+      camera.position.lerpVectors(camAnim.p0, camAnim.p1, e);
+      controls.target.lerpVectors(camAnim.t0, camAnim.t1, e);
+      if (k === 1) camAnim = null;
+      dirty = true;
+    }
+    if (controls.update()) { dirty = true; cameraMoved = true; }
+    if (!dirty) {
+      // kříž vyhodnotit až po doběhnutí pohybu (šetří baterii)
+      if (cameraMoved) { cameraMoved = false; updateReticle(); }
+      return;
+    }
+    dirty = false;
+    if (cameraMoved && performance.now() - lastReticle > 120) { lastReticle = performance.now(); cameraMoved = false; updateReticle(); }
+    renderer.render(scene, camera);
+    updateOverlay();
+  });
+
+  if (location.search.includes('debug')) {
+    window.__viewer = { get features() { return features; }, pick, toScreen, camera, controls, startMeasuring, addPoint, homeView,
+      get points() { return points; }, get hover() { return hover; }, get arProxy() { return document.querySelector('.ar-proxy'); } };
+  }
+
+  // ---------------------------------------------------------------------- AR
+  setupAR(modelUrl, part.name, $('btn-ar'), app.querySelector('.viewer'), coarse, (html) => {
+    stopMeasuring();
+    setPanel(`<button class="p-close" onclick="this.parentElement.hidden=true" aria-label="Zavřít">×</button>${html}`, 'ar');
+  });
+}
+
+async function setupAR(url, name, button, container, isPhone, info) {
+  try {
+    await import(MODEL_VIEWER_URL);
+  } catch (e) {
+    console.warn('AR není k dispozici', e);
+    return;
+  }
+  const mv = document.createElement('model-viewer');
+  mv.className = 'ar-proxy';
+  mv.setAttribute('ar', '');
+  mv.setAttribute('ar-modes', 'webxr scene-viewer quick-look');
+  mv.setAttribute('ar-scale', 'fixed');           // měřítko 1:1, nejde zvětšit/zmenšit
+  mv.setAttribute('ar-placement', 'floor');
+  mv.setAttribute('loading', 'eager');
+  mv.setAttribute('shadow-intensity', '0.7');
+  mv.setAttribute('environment-image', 'neutral');
+  mv.setAttribute('alt', name);
+  mv.innerHTML = '<span slot="ar-button" hidden></span>';
+  mv.src = url;
+  container.appendChild(mv);
+
+  // na telefonu je tlačítko vidět vždy (když AR nejde, vysvětlí proč), na PC jen když AR umí
+  mv.addEventListener('load', () => { if (mv.canActivateAR || isPhone) button.hidden = false; });
+  mv.addEventListener('ar-status', (e) => {
+    const s = e.detail.status;
+    mv.classList.toggle('ar-active', s === 'session-started' || s === 'object-placed');
+    if (s === 'failed') info('<div class="p-label">AR se nepodařilo spustit. Na Androidu nainstalujte/aktualizujte <b>Google Play Services for AR</b> z Obchodu Play.</div>');
+  });
+  button.onclick = () => {
+    if (mv.canActivateAR) { mv.activateAR(); return; }
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const inApp = /FBAN|FBAV|Instagram|Line\/|; wv\)|GSA\//.test(navigator.userAgent);
+    info(`<div class="p-label" style="text-align:left">${
+      inApp ? 'Odkaz je otevřený ve vestavěném prohlížeči aplikace. Otevřete ho v <b>Safari</b> (iPhone) nebo <b>Chrome</b> (Android).'
+      : ios ? 'AR na iPhonu funguje v <b>Safari</b> (iOS 12+). Otevřete odkaz v Safari.'
+      : 'Tento telefon/prohlížeč AR nepodporuje. Na Androidu je potřeba <b>Chrome</b> a <b>Google Play Services for AR</b> (ARCore) – telefon musí být na <a href="https://developers.google.com/ar/devices" target="_blank" rel="noopener">seznamu podporovaných</a>.'
+    }</div>`);
+  };
+}
