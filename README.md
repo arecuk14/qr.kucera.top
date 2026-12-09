@@ -199,29 +199,36 @@ Hlavní web `kucera.top` zůstává beze změny – měníš jen subdoménu `qr`
   bere soubor jako milimetrový a přepočítá ho. U GLB si můžeš jednotky vybrat ručně (*Automaticky / Metry / Milimetry*).
   Vždy zkontroluj zobrazené rozměry.
 
-### Měření (přichytávání jako v SolidWorksu)
-*Měřit* → klepni na dva body. Bod se sám přichytí, v tomto pořadí:
+### Měření (jako *Měřit* v SolidWorksu)
+*Měřit* → vyberte **1 nebo 2 prvky** – výsledek se spočítá sám podle toho, co jste vybrali.
+Prvek se přichytí: **střed kružnice ◎**, **vrchol ▢**, **střed hrany ◇**, **hrana**, **rovinná / válcová plocha**.
+Na telefonu: posuňte model pod **křížek** a klepněte **＋ Přidat prvek pod křížkem** (nebo klepněte přímo na model).
 
-| Značka | Přichycení | Info |
-|--------|-----------|------|
-| ◎ kolečko | **střed kružnice / oblouku** (díry, čepy, rádiusy) | Ø nebo R |
-| ▢ čtvereček | **vrchol** (roh, konec hrany) | |
-| ◇ kosočtverec | **střed přímé hrany** | délka hrany |
-| • tečka | **bod na hraně** | délka hrany / Ø |
-| šedá tečka | bod na ploše (když poblíž není nic lepšího) | |
+| Výběr | Co se změří |
+|-------|-------------|
+| 1 kružnice / oblouk | **Ø**, R, obvod / délka oblouku, směr osy |
+| 1 válcová plocha (díra, čep) | **Ø**, R, délka podél osy, plocha |
+| 1 hrana | **délka** + složky ΔX / ΔY / ΔZ |
+| 1 rovina | plocha (mm²), ke které ose je kolmá |
+| 1 bod | souřadnice X / Y / Z |
+| 2 body / středy | **vzdálenost** + ΔX / ΔY / ΔZ (barevně v modelu) |
+| 2 souosé kružnice | **hloubka díry / osová vzdálenost** |
+| 2 kružnice s rovnoběžnou osou | vzdálenost středů, **rozteč os**, Ø obou |
+| 2 rovnoběžné roviny | **tloušťka / vzdálenost rovin** |
+| 2 roviny (různoběžné) | **úhel** + doplňkový úhel |
+| rovina + válec | **vzdálenost osy od roviny**, k povrchu nejblíž / nejdál (např. vzdálenost díry od hrany) |
+| 2 válce | **rozteč os**, mezera mezi povrchy, u souosých tloušťka stěny |
+| bod + rovina / hrana / válec | **kolmá vzdálenost** |
+| 2 hrany | vzdálenost rovnoběžných hran nebo **úhel** |
+| hrana + rovina | vzdálenost nebo úhel |
 
-Výsledek: **vzdálenost** + složky **ΔX / ΔY / ΔZ** (v mm), v modelu červená čára a barevné
-přerušované složky X (červená), Y (zelená), Z (modrá). Osy odpovídají souřadnicím SolidWorksu
-(osový kříž vpravo nahoře). Na PC se přichycení ukazuje už při pohybu myši (hrana se zvýrazní oranžově).
-**Na telefonu** se v režimu měření objeví **zaměřovací křížek**: posuň model dvěma prsty, aby bod byl pod křížkem
-(křížek zoranžoví a ukáže, k čemu se přichytil), a klepni **＋ Přidat bod pod křížkem**. Na bod jde i přímo klepnout.
-
-Tlačítko **Pohledy** – Izometrie, Zepředu, Shora, Zprava, Zezadu (jako v SolidWorksu; vhodné pro ΔX/ΔY/ΔZ).
-
-- U dílů nahraných jako **STEP** jsou hrany přesně podle B-rep ploch (stejné jako v SolidWorksu).
-- U **GLB** se hrany odhadují podle úhlu ploch (> 25°); u hrubé sítě se mohou objevit i hrany fazet.
-- Díly nahrané **před touto aktualizací** fungují také (hrany se odhadnou z úhlů). Pro přesné hrany nahraj STEP znovu jako *Novou revizi*.
-- Přesnost: středy kružnic se počítají z bodů na skutečné kružnici (prakticky přesné); bod na ploše záleží na trefení prstem.
+Další nástroje v prohlížeči:
+- **Řez** – rovina řezu v ose X / Y / Z s posuvníkem (⇄ otočí stranu). Odhalí vnitřek: tloušťky stěn, hloubky děr,
+  vnitřní průměry. Měřit jde i v řezu.
+- **Rozměry** – obalové rozměry, **objem, povrch a hmotnost** (ocel, hliník, mosaz; orientačně ze sítě).
+- **Pohledy** – Izometrie, Zepředu, Shora, Zprava, Zezadu.
+- Výsledky jsou na setiny mm. Prvky ze STEP a .sldprt se počítají z přesných bodů na skutečných plochách
+  (rovnoběžnost a kolmost se uznává do 0,2°).
 
 ### AR
 - **Android:** Chrome + Google Play Services for AR (ARCore) – model se položí do prostoru přímo v prohlížeči.
@@ -232,6 +239,19 @@ Tlačítko **Pohledy** – Izometrie, Zepředu, Shora, Zprava, Zezadu (jako v So
 - V AR samotném se neměří (běží v systémové aplikaci Androidu/iOS) – model je ale 1:1, takže jde přiložit metr.
 
 ---
+
+# Složky
+
+Díly jde řadit do **složek** (libovolně vnořených), jako v průzkumníku:
+- **＋ Nová složka** vytvoří složku v právě otevřené složce; nahoře je navigace *Všechny díly › Výroba › Hřídele*.
+- Nově nahraný díl se uloží do otevřené složky.
+- **⋯** u složky: Otevřít, Přejmenovat, Přesunout, Smazat (obsah se **nesmaže** – přesune se o úroveň výš).
+- **⋯** u dílu: Upravit, Nová revize, Přesunout, Smazat.
+- **Přesun:** zaškrtnout díly/složky → *Přesunout…*, nebo na PC **přetáhnout myší** na složku či na navigaci nahoře.
+- **Veřejnost celé složky:** přepínač *Veřejné* u složky zveřejní / skryje **všechny díly ve složce i podsložkách**
+  najednou (napůl vybarvený = část dílů je veřejná) a nastaví výchozí stav pro díly nově nahrané do složky.
+- Hromadně jde zaškrtnuté položky také zveřejnit, skrýt nebo smazat.
+- Hledání hledá ve všech složkách a u výsledků ukazuje, ve které složce díl je.
 
 # Veřejné modely a zabezpečení odkazů
 
@@ -245,8 +265,9 @@ Tlačítko **Pohledy** – Izometrie, Zepředu, Shora, Zprava, Zezadu (jako v So
 - Neexistující i soukromý model se nepřihlášenému chovají stejně (výzva k přihlášení), takže z toho nejde poznat,
   jestli odkaz existuje.
 
-⚠️ Po aktualizaci na tuto verzi je potřeba **znovu spustit celý `supabase/schema.sql`** v Supabase (SQL Editor → Run).
-Přidá sloupce `is_public`, `public_path`, `old_slugs`, úložiště `public-models` a funkci `get_public_part`.
+⚠️ Po aktualizaci aplikace je potřeba **znovu spustit celý `supabase/schema.sql`** v Supabase (SQL Editor → Run).
+Přidá tabulku složek `folders`, sloupce `folder_id`, `is_public`, `public_path`, `old_slugs`, úložiště `public-models`
+a funkci `get_public_part`.
 Soubor jde spustit opakovaně, stávající díly a odkazy zůstanou.
 
 # Nahrání dílu .sldprt

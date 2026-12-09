@@ -40,7 +40,7 @@ export function formatDate(iso) {
 }
 
 export function formatMm(v) {
-  const digits = Math.abs(v) < 10 ? 2 : 1;
+  const digits = Math.abs(v) < 1000 ? 2 : 1; // výroba: setiny mm
   return v.toLocaleString('cs-CZ', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 

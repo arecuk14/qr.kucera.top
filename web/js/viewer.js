@@ -12,6 +12,7 @@ import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { supabase, BUCKET, publicFileUrl } from './supabase.js';
 import { esc, formatMm, formatDims } from './ui.js';
 import { extractFeatures } from './edges.js';
+import { createFaceAnalyzer, toEntity, entityLabel, measure, volumeAndArea } from './measure.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
@@ -31,6 +32,7 @@ const ICONS = {
   measure: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
   dims: '<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 22V12M21 7l-9 5-9-5"/>',
   reset: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  section: '<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 12h18" stroke-dasharray="2.5 2"/>',
   ar: '<path d="M12 2l8 4.5v9L12 20l-8-4.5v-9z"/><path d="M12 11l8-4.5M12 11v9M12 11L4 6.5"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
@@ -88,6 +90,12 @@ export async function renderViewer(app, slug, session) {
           <div class="m-pt" id="mp2" hidden>2</div>
           <div class="m-label" id="mlabel" hidden></div>
         </div>
+        <div class="v-section" id="v-section" hidden>
+          <div class="sec-axes"><button data-ax="x">X</button><button data-ax="y">Y</button><button data-ax="z" class="on">Z</button>
+            <button data-flip title="Otočit stranu řezu" aria-label="Otočit stranu řezu">⇄</button></div>
+          <input type="range" id="sec-range" min="0" max="1000" value="500" aria-label="Poloha řezu">
+          <span class="sec-val mono" id="sec-val"></span>
+        </div>
         <div class="v-progress" id="progress"><div></div></div>
         <div class="v-chip" id="chip" hidden></div>
       </div>
@@ -101,9 +109,10 @@ export async function renderViewer(app, slug, session) {
 
       <footer class="v-bar">
         <button class="vbtn" id="btn-measure">${icon('measure')}<span>Měřit</span></button>
+        <button class="vbtn" id="btn-section">${icon('section')}<span>Řez</span></button>
         <button class="vbtn" id="btn-dims">${icon('dims')}<span>Rozměry</span></button>
         <button class="vbtn" id="btn-reset">${icon('reset')}<span>Pohledy</span></button>
-        <button class="vbtn vbtn-ar" id="btn-ar" hidden>${icon('ar')}<span>Zobrazit v AR</span></button>
+        <button class="vbtn vbtn-ar" id="btn-ar" hidden>${icon('ar')}<span>AR</span></button>
       </footer>
     </div>`;
 
@@ -211,10 +220,26 @@ export async function renderViewer(app, slug, session) {
   homeView();
   $('progress').hidden = true;
 
+  // -------------------------------------------------------------------- řez
+  // Rovina řezu (X/Y/Z, posuvník) – odhalí vnitřek: tloušťky stěn, hloubky a průměry děr.
+  const clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  let clipOn = false;
+  renderer.localClippingEnabled = true;
+  const clipMats = new Set();
+  const clippable = (m) => { clipMats.add(m); m.clippingPlanes = clipOn ? [clip] : null; return m; };
+  meshes.forEach((o) => (Array.isArray(o.material) ? o.material : [o.material]).forEach(clippable));
+  const setClip = (on) => {
+    clipOn = on;
+    clipMats.forEach((m) => { m.clippingPlanes = on ? [clip] : null; m.needsUpdate = true; });
+    requestRender();
+  };
+  const visibleSide = (p) => !clipOn || clip.distanceToPoint(p) >= -diag * 1e-4;
+
   // ---------------------------------------------- hrany + data pro přichytávání
   let features = null;
-  const edgeMat = new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.55 });
-  const hiMat = new THREE.LineBasicMaterial({ color: 0xf97316, depthTest: false, transparent: true });
+  const analyzer = createFaceAnalyzer();
+  const edgeMat = clippable(new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.55 }));
+  const hiMat = clippable(new THREE.LineBasicMaterial({ color: 0xf97316, depthTest: false, transparent: true }));
   let hiLines = null;
 
   const prepareFeatures = () => {
@@ -225,8 +250,7 @@ export async function renderViewer(app, slug, session) {
         features = extractFeatures(model);
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(features.segments, 3));
-        const edges = new THREE.LineSegments(g, edgeMat);
-        scene.add(edges);
+        scene.add(new THREE.LineSegments(g, edgeMat));
         const hg = new THREE.BufferGeometry(); // vlastní geometrie (drawRange) se sdílenými daty
         hg.setAttribute('position', g.attributes.position);
         hiLines = new THREE.LineSegments(hg, hiMat);
@@ -239,16 +263,14 @@ export async function renderViewer(app, slug, session) {
         features = { segments: new Float32Array(0), segChain: new Int32Array(0), chains: [], points: [] };
       }
       chip('');
-      if (measuring && !points.length) { measurePanel(`<div class="p-label">${hintFirst()}</div>`); cameraMoved = true; }
+      if (measuring && !sel.length) { renderResult(); cameraMoved = true; }
     }, 30);
   };
   prepareFeatures();
 
   // --------------------------------------------------------------- výběr bodu
   const raycaster = new THREE.Raycaster();
-  raycaster.firstHitOnly = true;
   const visRay = new THREE.Raycaster();
-  visRay.firstHitOnly = true;
   const ndc = new THREE.Vector2();
   const tmpV = new THREE.Vector3();
   const segA = new THREE.Vector3(), segB = new THREE.Vector3(), onSeg = new THREE.Vector3(), onRay = new THREE.Vector3();
@@ -260,13 +282,18 @@ export async function renderViewer(app, slug, session) {
     out.behind = tmpV.z > 1;
     return out;
   };
-
+  // první zásah, který není odříznutý řezem
+  const firstHit = (ray) => {
+    ray.firstHitOnly = !clipOn;
+    return ray.intersectObjects(meshes, false).find((h) => visibleSide(h.point)) || null;
+  };
   const isVisible = (p) => {
+    if (!visibleSide(p)) return false;
     const dir = tmpV.copy(p).sub(camera.position);
     const dist = dir.length();
     visRay.set(camera.position, dir.normalize());
     visRay.near = 0; visRay.far = dist;
-    const hit = visRay.intersectObjects(meshes, false)[0];
+    const hit = firstHit(visRay);
     return !hit || hit.distance >= dist - (diag * 0.002 + dist * 0.002);
   };
 
@@ -276,8 +303,9 @@ export async function renderViewer(app, slug, session) {
     const sx = clientX - rect.left, sy = clientY - rect.top;
     ndc.set(sx / rect.width * 2 - 1, -(sy / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    const hit = raycaster.intersectObjects(meshes, false)[0] || null;
-    if (!features) return hit ? { type: 'face', p: hit.point.clone() } : null;
+    const hit = firstHit(raycaster);
+    const faceSnap = () => (hit ? { type: 'face', p: hit.point.clone(), mesh: hit.object, faceIndex: hit.faceIndex } : null);
+    if (!features) return faceSnap();
 
     const [R_PT, R_EDGE] = RADII[mode] || RADII.mouse;
     const scr = {};
@@ -285,6 +313,7 @@ export async function renderViewer(app, slug, session) {
     // 1) body: střed kružnice, vrchol, střed hrany
     const cands = [];
     for (const pt of features.points) {
+      if (!visibleSide(pt.p)) continue;
       toScreen(pt.p, scr);
       if (scr.behind) continue;
       const d = Math.hypot(scr.x - sx, scr.y - sy);
@@ -295,7 +324,7 @@ export async function renderViewer(app, slug, session) {
       if (isVisible(c.pt.p)) return { type: c.pt.type, p: c.pt.p.clone(), chain: c.pt.chain };
     }
 
-    // 2) bod na hraně (nejbližší místo hrany k paprsku)
+    // 2) hrana (nejbližší místo hrany k paprsku)
     const ray = raycaster.ray;
     const pxWorld = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / rect.height;
     const segs = features.segments;
@@ -312,52 +341,56 @@ export async function renderViewer(app, slug, session) {
       if (isVisible(c.p)) return { type: 'edge', p: c.p, chain: features.segChain[c.i] };
     }
 
-    // 3) plocha
-    return hit ? { type: 'face', p: hit.point.clone() } : null;
+    // 3) plocha (rovina / válec / jiná)
+    return faceSnap();
   }
 
-  const chainInfo = (chainIdx) => {
-    const ch = features?.chains[chainIdx];
-    if (!ch) return '';
-    if (ch.type === 'circle') return `Ø ${formatMm(ch.r * 2000)} mm`;
-    if (ch.type === 'arc') return `R ${formatMm(ch.r * 1000)} mm`;
-    if (ch.type === 'line') return `délka ${formatMm(ch.length * 1000)} mm`;
-    return '';
+  // formátování výsledků
+  const F = {
+    mm: formatMm,
+    deg: (v) => `${v.toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}°`,
+    area: (m2) => `${(m2 * 1e6).toLocaleString('cs-CZ', { maximumFractionDigits: 1 })} mm²`,
+    num: (v) => v.toLocaleString('cs-CZ', { maximumFractionDigits: 3 }),
   };
   const describe = (s) => {
     if (!s) return '';
-    const extra = s.chain !== undefined && s.type !== 'vertex' ? chainInfo(s.chain) : ''; // vrchol patří více hranám
-    return `${SNAP_NAMES[s.type]}${extra ? ` · ${extra}` : ''}`;
+    if (s.type === 'face') {
+      if (!s.mesh) return 'Plocha';
+      const f = analyzer.analyze(s.mesh, s.faceIndex);
+      return f.type === 'plane' ? 'Rovina' : f.type === 'cyl' ? `Válec · Ø ${formatMm(f.r * 2000)}` : 'Plocha';
+    }
+    if (s.type === 'vertex') return SNAP_NAMES.vertex; // vrchol patří více hranám
+    return features ? entityLabel(toEntity(s, { features, analyzer }), F).replace(/^(Kružnice|Oblouk)/, s.type === 'center' ? 'Střed · $1' : '$1') : SNAP_NAMES[s.type];
   };
 
   // ----------------------------------------------------------------- měření
   let measuring = false;
-  let points = [];      // [{p, type, chain}]
+  let sel = [];          // vybrané prvky (max. 2)
+  let result = null;
   let hover = null;
-  const measureGroup = new THREE.Group();
-  measureGroup.renderOrder = 999;
-  scene.add(measureGroup);
+  const selGroup = new THREE.Group();
+  const resultGroup = new THREE.Group();
+  scene.add(selGroup, resultGroup);
+  const SEL_COLORS = [0xf97316, 0x8b5cf6];
 
   const panel = $('v-panel');
   let panelMode = null;
   const setPanel = (html, mode = 'measure') => { panelMode = html ? mode : null; panel.innerHTML = html; panel.hidden = !html; };
   const coarse = matchMedia('(pointer: coarse)').matches; // telefon / tablet
-  const hintFirst = () => coarse
-    ? 'Posuňte model tak, aby <b>první bod</b> byl pod křížkem (nebo na něj klepněte)'
-    : 'Klikněte na <b>první bod</b> – přichytí se ke středu kružnice, vrcholu nebo hraně';
-  const hintSecond = () => coarse ? 'Teď <b>druhý bod</b> pod křížek (nebo klepnutím)' : 'Klikněte na <b>druhý bod</b>';
-  // panel měření; na telefonu s tlačítkem „Přidat bod“ pod zaměřovacím křížkem
+  const hintFirst = () => (coarse
+    ? 'Najeďte křížkem na <b>střed díry, hranu, rovinu nebo válec</b> a přidejte ho (nebo klepněte přímo).'
+    : 'Klikněte na <b>střed díry, hranu, rovinu nebo válec</b>.')
+    + '<br><span class="muted small">Dva prvky = vzdálenost, tloušťka, rozteč nebo úhel.</span>';
   const measurePanel = (body) => {
     setPanel(`${body}${coarse ? `<div class="p-actions">
-      <button class="btn primary" id="p-add"><b>＋</b> Přidat bod pod křížkem</button></div>` : ''}`);
+      <button class="btn primary" id="p-add"><b>＋</b> Přidat prvek pod křížkem</button></div>` : ''}`);
     const add = $('p-add');
-    if (add) add.onclick = () => {
-      if (!hover) { flashPanelHint(); return; }
-      addPoint(hover);
-    };
+    if (add) add.onclick = () => { if (!hover) { flashPanelHint(); return; } addSelection(hover); };
+    const clr = $('p-clear');
+    if (clr) clr.onclick = () => { clearSel(); renderResult(); };
   };
   const flashPanelHint = () => {
-    const el = panel.querySelector('.p-label');
+    const el = panel.querySelector('.p-hint');
     if (el) { el.innerHTML = 'Pod křížkem není model – posuňte ho dvěma prsty'; el.classList.add('warn'); }
   };
 
@@ -365,8 +398,8 @@ export async function renderViewer(app, slug, session) {
     measuring = true;
     $('btn-measure').classList.add('active');
     $('btn-dims').classList.remove('active');
-    clearMeasure();
-    measurePanel(`<div class="p-label">${features ? hintFirst() : 'Připravuji hrany…'}</div>`);
+    clearSel();
+    renderResult();
     $('reticle').hidden = !coarse;
     cameraMoved = true;
     requestRender();
@@ -374,24 +407,34 @@ export async function renderViewer(app, slug, session) {
   function stopMeasuring() {
     measuring = false;
     $('btn-measure').classList.remove('active');
-    clearMeasure();
+    clearSel();
     showHover(null);
     $('reticle').hidden = true;
     if (panelMode === 'measure') setPanel('');
   }
-  function clearMeasure() {
-    points = [];
-    measureGroup.children.forEach((l) => { l.geometry.dispose(); fatMats.splice(fatMats.indexOf(l.material), 1); l.material.dispose(); });
-    measureGroup.clear();
+  const disposeGroup = (g) => {
+    g.children.forEach((o) => {
+      o.geometry?.dispose();
+      const m = o.material;
+      if (m) { const i = fatMats.indexOf(m); if (i >= 0) fatMats.splice(i, 1); clipMats.delete(m); m.dispose(); }
+    });
+    g.clear();
+  };
+  function clearSel() {
+    sel = []; result = null;
+    disposeGroup(selGroup); disposeGroup(resultGroup);
     ['mp1', 'mp2', 'mlabel'].forEach((id) => ($(id).hidden = true));
     requestRender();
   }
 
   // tlusté čáry (px), vždy navrchu
-  const lineObj = (a, b, color, dashed) => {
+  const lineObj = (a, b, color, dashed, width) => {
     const g = new LineGeometry().setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+    return fatLine(g, color, dashed, width);
+  };
+  const fatLine = (g, color, dashed, width) => {
     const mat = new LineMaterial({
-      color, linewidth: dashed ? 2.5 : 3.5, dashed, dashSize: diag / 70, gapSize: diag / 110,
+      color, linewidth: width || (dashed ? 2.5 : 3.5), dashed, dashSize: diag / 70, gapSize: diag / 110,
       depthTest: false, transparent: true, opacity: dashed ? 0.95 : 1,
     });
     mat.resolution.set(stage.clientWidth, stage.clientHeight);
@@ -402,40 +445,78 @@ export async function renderViewer(app, slug, session) {
     return l;
   };
 
-  function addPoint(s) {
-    if (points.length === 1 && points[0].p.distanceTo(s.p) < diag * 1e-6) return; // stejný bod podruhé
-    if (points.length === 2) clearMeasure();
-    points.push(s);
-    if (points.length === 1) {
-      measurePanel(`<div class="p-pt1"><b>Bod 1:</b> ${esc(describe(s))}</div><div class="p-label">${hintSecond()}</div>`);
-      requestRender();
+  // zvýraznění vybrané plochy / hrany
+  function highlight(e, i) {
+    const color = SEL_COLORS[i];
+    if (e.face && e.face.tris?.length && !e.face.single) {
+      const { mesh, tris } = e.face;
+      const g = mesh.geometry, pos = g.attributes.position, idx = g.index;
+      const arr = new Float32Array(tris.length * 9);
+      const v = new THREE.Vector3();
+      tris.forEach((t, k) => {
+        for (let j = 0; j < 3; j++) {
+          v.fromBufferAttribute(pos, idx ? idx.getX(t * 3 + j) : t * 3 + j).applyMatrix4(mesh.matrixWorld);
+          arr.set([v.x, v.y, v.z], k * 9 + j * 3);
+        }
+      });
+      const fg = new THREE.BufferGeometry();
+      fg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+      const fm = clippable(new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.38, depthWrite: false, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+      selGroup.add(new THREE.Mesh(fg, fm));
+    }
+    if (e.chain !== undefined && features?.chains[e.chain]) {
+      const ch = features.chains[e.chain], s = features.segments;
+      const pts = [s[ch.start * 6], s[ch.start * 6 + 1], s[ch.start * 6 + 2]];
+      for (let k = 0; k < ch.count; k++) { const o = (ch.start + k) * 6 + 3; pts.push(s[o], s[o + 1], s[o + 2]); }
+      selGroup.add(fatLine(new LineGeometry().setPositions(pts), color, false, 4.5));
+    }
+  }
+  const anchor = (e) => (e.kind === 'circle' ? e.c : e.kind === 'point' ? e.p : e.tap);
+  const sameEntity = (a, b) => (a.face && b.face && a.face.key === b.face.key)
+    || (a.chain !== undefined && a.chain === b.chain && a.kind === b.kind)
+    || (a.kind === 'point' && b.kind === 'point' && a.p.distanceTo(b.p) < diag * 1e-6);
+
+  function addSelection(snap) {
+    if (!snap) return;
+    const e = toEntity(snap, { features, analyzer });
+    if (sel.length === 1 && sameEntity(sel[0], e)) return;
+    if (sel.length === 2) clearSel();
+    sel.push(e);
+    highlight(e, sel.length - 1);
+    renderResult();
+  }
+
+  function renderResult() {
+    disposeGroup(resultGroup);
+    $('mlabel').hidden = true;
+    if (!sel.length) {
+      result = null;
+      measurePanel(`<div class="p-label p-hint">${features ? hintFirst() : 'Připravuji hrany…'}</div>`);
       return;
     }
-    const [A, B] = points;
-    const a = A.p, b = B.p;
-    const dx = (b.x - a.x) * 1000, dy = (b.y - a.y) * 1000, dz = (b.z - a.z) * 1000;
-    const dist = Math.hypot(dx, dy, dz);
-
-    // čára + složky X (červená), Y (zelená), Z (modrá) jako v SolidWorksu
-    const px = new THREE.Vector3(b.x, a.y, a.z);
-    const py = new THREE.Vector3(b.x, b.y, a.z);
-    measureGroup.add(lineObj(a, b, 0xef4444, false));
-    if (Math.abs(dx) > 1e-6) measureGroup.add(lineObj(a, px, 0xdc2626, true));
-    if (Math.abs(dy) > 1e-6) measureGroup.add(lineObj(px, py, 0x16a34a, true));
-    if (Math.abs(dz) > 1e-6) measureGroup.add(lineObj(py, b, 0x2563eb, true));
-
-    $('mlabel').textContent = `${formatMm(dist)} mm`;
-    const abs = (v) => formatMm(Math.abs(v));
+    result = measure(sel, F);
+    for (const l of result.lines) resultGroup.add(lineObj(l.a, l.b, 0xef4444, false));
+    if (result.xyz) {
+      const { a, b } = result.xyz;
+      const px = new THREE.Vector3(b.x, a.y, a.z), py = new THREE.Vector3(b.x, b.y, a.z);
+      if (result.xyz.dx > 1e-3) resultGroup.add(lineObj(a, px, 0xdc2626, true));
+      if (result.xyz.dy > 1e-3) resultGroup.add(lineObj(px, py, 0x16a34a, true));
+      if (result.xyz.dz > 1e-3) resultGroup.add(lineObj(py, b, 0x2563eb, true));
+    }
+    if (result.label && result.value) $('mlabel').textContent = result.value;
+    const chipsHtml = sel.map((e, i) => `<span class="p-chip c${i + 1}">${i + 1} · ${esc(entityLabel(e, F))}</span>`).join('');
+    const xyz = result.xyz ? `<div class="p-xyz">
+        <span class="x"><i>ΔX</i>${formatMm(result.xyz.dx)}</span>
+        <span class="y"><i>ΔY</i>${formatMm(result.xyz.dy)}</span>
+        <span class="z"><i>ΔZ</i>${formatMm(result.xyz.dz)}</span></div>` : '';
+    const rows = result.rows.length ? `<div class="p-rows">${result.rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>` : '';
     measurePanel(`
-      <button class="p-close" id="p-clear" aria-label="Zrušit měření">×</button>
-      <div class="p-value">${formatMm(dist)} mm</div>
-      <div class="p-xyz">
-        <span class="x"><i>ΔX</i>${abs(dx)}</span>
-        <span class="y"><i>ΔY</i>${abs(dy)}</span>
-        <span class="z"><i>ΔZ</i>${abs(dz)}</span>
-      </div>
-      <div class="p-from">${esc(describe(A))} → ${esc(describe(B))}</div>`);
-    $('p-clear').onclick = () => { clearMeasure(); measurePanel(`<div class="p-label">${hintFirst()}</div>`); showHover(hover); };
+      <div class="p-sel">${chipsHtml}<button class="p-close" id="p-clear" aria-label="Zrušit výběr">×</button></div>
+      <div class="p-title">${esc(result.title)}</div>
+      ${result.value ? `<div class="p-value">${esc(result.value)}</div>` : ''}
+      ${xyz}${rows}
+      ${sel.length === 1 ? `<div class="p-label p-hint">${coarse ? 'Přidejte' : 'Vyberte'} <b>druhý prvek</b> pro vzdálenost / úhel</div>` : ''}`);
     showHover(hover);
     requestRender();
   }
@@ -452,10 +533,10 @@ export async function renderViewer(app, slug, session) {
       if (ch) hiLines.geometry.setDrawRange(ch.start * 2, ch.count * 2);
       requestRender();
     }
-    snapEl.className = `snap ${s ? s.type : ''}${points.length === 2 ? ' quiet' : ''}`;
+    snapEl.className = `snap ${s ? s.type : ''}${sel.length === 2 ? ' quiet' : ''}`;
     snapEl.querySelector('span').textContent = describe(s);
     if (s) place(snapEl, s.p); else snapEl.hidden = true;
-    $('reticle').classList.toggle('locked', Boolean(s && s.type !== 'face'));
+    $('reticle').classList.toggle('locked', Boolean(s));
   }
   // zaměřovací kříž: přichycení pod středem obrazovky po každém pohybu kamery
   let lastReticle = 0;
@@ -477,7 +558,7 @@ export async function renderViewer(app, slug, session) {
     if (!tap) return;
     const s = pick(e.clientX, e.clientY, e.pointerType === 'mouse' ? 'mouse' : 'touch');
     if (!s) { flashPanelHint(); return; }
-    addPoint(s);
+    addSelection(s);
     if (coarse) cameraMoved = true; // kříž znovu ukáže, co je pod ním
   });
   // myš: náhled přichycení při pohybu
@@ -491,17 +572,59 @@ export async function renderViewer(app, slug, session) {
 
   $('btn-measure').onclick = () => (measuring ? stopMeasuring() : startMeasuring());
 
+  // ------------------------------------------------------------- řez – ovládání
+  const secBar = $('v-section');
+  const secRange = $('sec-range');
+  let secAxis = 'z', secFlip = false;
+  const updateClip = () => {
+    const i = 'xyz'.indexOf(secAxis);
+    const lo = box.min.getComponent(i), hi = box.max.getComponent(i);
+    const pos = lo + (hi - lo) * (secRange.value / 1000);
+    const n = new THREE.Vector3().setComponent(i, secFlip ? 1 : -1);
+    clip.setFromNormalAndCoplanarPoint(n, new THREE.Vector3().setComponent(i, pos));
+    $('sec-val').textContent = `${secAxis.toUpperCase()} = ${formatMm(pos * 1000)}`;
+    requestRender();
+    cameraMoved = true;
+  };
+  $('btn-section').onclick = () => {
+    const on = secBar.hidden;
+    secBar.hidden = !on;
+    $('btn-section').classList.toggle('active', on);
+    if (on) updateClip();
+    setClip(on);
+  };
+  secBar.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.ax) { secAxis = b.dataset.ax; secBar.querySelectorAll('[data-ax]').forEach((x) => x.classList.toggle('on', x === b)); }
+    if (b.hasAttribute('data-flip')) secFlip = !secFlip;
+    updateClip();
+  });
+  secRange.addEventListener('input', updateClip);
+
   // ---------------------------------------------------------------- rozměry
+  let va = null; // objem a povrch – spočítá se až při prvním otevření
   $('btn-dims').onclick = () => {
     if (panelMode === 'dims') { setPanel(''); $('btn-dims').classList.remove('active'); return; }
     stopMeasuring();
     $('btn-dims').classList.add('active');
-    setPanel(`<div class="p-label">Obalové rozměry</div>
+    va = va || volumeAndArea(meshes);
+    const cm3 = va.volume * 1e6;
+    const mass = (rho) => { const g = cm3 * rho; return g >= 1000 ? `${(g / 1000).toLocaleString('cs-CZ', { maximumFractionDigits: 3 })} kg` : `${g.toLocaleString('cs-CZ', { maximumFractionDigits: 1 })} g`; };
+    setPanel(`<div class="p-title">Obalové rozměry (mm)</div>
       <div class="p-xyz big">
         <span class="x"><i>X</i>${formatMm(size.x * 1000)}</span>
         <span class="y"><i>Y</i>${formatMm(size.y * 1000)}</span>
         <span class="z"><i>Z</i>${formatMm(size.z * 1000)}</span>
-      </div><div class="p-label">mm</div>`, 'dims');
+      </div>
+      <div class="p-rows">
+        <div><span>Objem</span><b>${cm3.toLocaleString('cs-CZ', { maximumFractionDigits: 2 })} cm³</b></div>
+        <div><span>Povrch</span><b>${(va.area * 1e4).toLocaleString('cs-CZ', { maximumFractionDigits: 2 })} cm²</b></div>
+        <div><span>Hmotnost – ocel (7,85 g/cm³)</span><b>${mass(7.85)}</b></div>
+        <div><span>Hmotnost – hliník (2,70 g/cm³)</span><b>${mass(2.7)}</b></div>
+        <div><span>Hmotnost – mosaz (8,50 g/cm³)</span><b>${mass(8.5)}</b></div>
+      </div>
+      <div class="p-label small">Objem a hmotnost jsou orientační (z 3D sítě).</div>`, 'dims');
   };
   const viewsBar = $('v-views');
   $('btn-reset').onclick = () => {
@@ -526,11 +649,9 @@ export async function renderViewer(app, slug, session) {
     ['x', new THREE.Vector3(1, 0, 0)], ['y', new THREE.Vector3(0, 1, 0)], ['z', new THREE.Vector3(0, 0, 1)],
   ];
   const updateOverlay = () => {
-    if (points[0]) place($('mp1'), points[0].p);
-    if (points[1]) {
-      place($('mp2'), points[1].p);
-      place($('mlabel'), tmpMid.copy(points[0].p).lerp(points[1].p, 0.5));
-    }
+    if (sel[0]) place($('mp1'), anchor(sel[0]));
+    if (sel[1]) place($('mp2'), anchor(sel[1]));
+    if (result?.label && result.value) place($('mlabel'), result.label);
     if (hover) place(snapEl, hover.p);
     // osový kříž
     for (const [k, v] of triadAxes) {
@@ -566,8 +687,9 @@ export async function renderViewer(app, slug, session) {
   });
 
   if (location.search.includes('debug')) {
-    window.__viewer = { get features() { return features; }, pick, toScreen, camera, controls, startMeasuring, addPoint, homeView,
-      get points() { return points; }, get hover() { return hover; }, get arProxy() { return document.querySelector('.ar-proxy'); } };
+    window.__viewer = { get features() { return features; }, pick, toScreen, camera, controls, startMeasuring, addSelection, homeView,
+      get sel() { return sel; }, get result() { return result; }, get hover() { return hover; }, meshes, analyzer,
+      get arProxy() { return document.querySelector('.ar-proxy'); } };
   }
 
   // ---------------------------------------------------------------------- AR

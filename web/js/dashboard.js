@@ -12,6 +12,10 @@ let state = {
   mode: { type: 'new' },  // nebo { type: 'revision', part }
   pending: null,          // { file, kind, result }
   busy: false,
+  folders: [],
+  folder: null,          // otevřená složka (null = nejvyšší úroveň)
+  foldersReady: false,
+  selected: new Set(),   // 'p:<id>' / 'f:<id>'
 };
 let els = {};
 let user;
@@ -46,6 +50,7 @@ export async function renderDashboard(app, session) {
           <div class="drop-sub">Díl SolidWorks (.sldprt), STEP (.step / .stp) nebo GLB · max. 50 MB</div>
         </label>
 
+        <div class="upload-target" id="upload-target" hidden></div>
         <div id="file-info" class="file-info" hidden></div>
 
         <div class="form-grid" id="meta-fields">
@@ -63,14 +68,47 @@ export async function renderDashboard(app, session) {
         <button id="upload-btn" class="btn primary big wide" disabled>Nahrát a vytvořit QR kód</button>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Díly <span id="count" class="count"></span></h2>
-          <input type="search" id="search" placeholder="Hledat…" autocomplete="off">
+      <section class="card" id="list-card">
+        <div class="card-head list-head">
+          <nav class="crumbs" id="crumbs" aria-label="Složky"></nav>
+          <div class="head-actions">
+            <input type="search" id="search" placeholder="Hledat díl…" title="Hledá ve všech složkách" autocomplete="off">
+            <button id="new-folder" class="btn small">＋ Nová složka</button>
+          </div>
+        </div>
+        <div class="count-line"><span id="count" class="count"></span></div>
+        <div class="bulk" id="bulk" hidden>
+          <span>Vybráno: <b id="bulk-n"></b></span>
+          <button class="btn small" data-bulk="move">Přesunout…</button>
+          <button class="btn small" data-bulk="public">Zveřejnit</button>
+          <button class="btn small" data-bulk="private">Skrýt</button>
+          <button class="btn small danger-ghost" data-bulk="delete">Smazat</button>
+          <button class="btn small ghost" data-bulk="clear">Zrušit výběr</button>
         </div>
         <div id="list" class="parts"><div class="empty">Načítám…</div></div>
       </section>
     </main>
+
+    <div class="menu" id="menu" hidden role="menu"></div>
+
+    <dialog id="prompt-dialog" class="qr-dialog edit-dialog">
+      <h3 id="prompt-title"></h3>
+      <div class="edit-form"><input id="prompt-input" maxlength="120" autocomplete="off"></div>
+      <div class="qr-actions">
+        <button id="prompt-ok" class="btn primary big">Uložit</button>
+        <button id="prompt-cancel" class="btn big" type="button">Zrušit</button>
+      </div>
+    </dialog>
+
+    <dialog id="move-dialog" class="qr-dialog edit-dialog">
+      <h3 id="move-title">Přesunout do…</h3>
+      <div class="move-tree" id="move-tree"></div>
+      <button class="btn ghost small" id="move-new" type="button">＋ Nová složka zde</button>
+      <div class="qr-actions">
+        <button id="move-ok" class="btn primary big" disabled>Přesunout</button>
+        <button id="move-cancel" class="btn big" type="button">Zrušit</button>
+      </div>
+    </dialog>
 
     <dialog id="edit-dialog" class="qr-dialog edit-dialog">
       <form method="dialog"><button class="close" aria-label="Zavřít">×</button></form>
@@ -113,12 +151,19 @@ export async function renderDashboard(app, session) {
     ['logout', 'upload-card', 'upload-title', 'cancel-rev', 'drop', 'file', 'file-info', 'meta-fields', 'name', 'slug',
       'upload-btn', 'count', 'search', 'list', 'qr-dialog', 'qr-name', 'qr-meta', 'qr-box', 'qr-label', 'qr-copy',
       'qr-download', 'qr-link', 'qr-copy-link', 'qr-access', 'slug-new', 'is-public', 'edit-dialog', 'edit-name', 'edit-slug',
-      'edit-slug-new', 'edit-slug-note', 'edit-keep-field', 'edit-keep', 'edit-old', 'edit-aliases', 'edit-save', 'edit-cancel'].map((id) => [id.replace(/-(\w)/g, (_, c) => c.toUpperCase()), document.getElementById(id)]),
+      'edit-slug-new', 'edit-slug-note', 'edit-keep-field', 'edit-keep', 'edit-old', 'edit-aliases', 'edit-save', 'edit-cancel',
+      'crumbs', 'new-folder', 'bulk', 'bulk-n', 'menu', 'prompt-dialog', 'prompt-title', 'prompt-input', 'prompt-ok', 'prompt-cancel',
+      'move-dialog', 'move-title', 'move-tree', 'move-new', 'move-ok', 'move-cancel', 'upload-target'].map((id) => [id.replace(/-(\w)/g, (_, c) => c.toUpperCase()), document.getElementById(id)]),
   );
 
+  state.folder = null;
   bindEvents();
+  bindExplorer();
   resetUpload();
   await loadParts();
+  state.folder = currentFolderFromHash();
+  renderList();
+  syncUploadTarget();
 }
 
 // ------------------------------------------------------------- události
@@ -155,23 +200,6 @@ function bindEvents() {
   els.cancelRev.onclick = resetUpload;
   els.search.addEventListener('input', renderList);
 
-  els.list.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-act]');
-    if (!btn) return;
-    const part = state.parts.find((p) => p.id === btn.closest('[data-id]').dataset.id);
-    if (!part) return;
-    if (btn.dataset.act === 'qr') openQr(part);
-    if (btn.dataset.act === 'rev') startRevision(part);
-    if (btn.dataset.act === 'del') deletePart(part);
-    if (btn.dataset.act === 'edit') openEdit(part);
-  });
-  els.list.addEventListener('change', (e) => {
-    const sw = e.target.closest('[data-pub]');
-    if (!sw) return;
-    const part = state.parts.find((p) => p.id === sw.closest('[data-id]').dataset.id);
-    if (part) togglePublic(part, sw.checked, sw);
-  });
-
   els.qrLabel.onchange = () => qrPart && drawQr(qrPart);
   els.qrCopy.onclick = async () => {
     try {
@@ -200,9 +228,54 @@ function flash(btn, text) {
   setTimeout(() => { btn.textContent = orig; btn.classList.remove('done'); }, 1600);
 }
 
-// --------------------------------------------------------------- seznam
+// ===================================================== složky (průzkumník)
+const ICON_FOLDER = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.38a1.5 1.5 0 0 1 1.06.44L11.5 7h8A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" fill="#fbbf24" stroke="#d97706" stroke-width="1.2"/></svg>';
+const ICON_PART = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="#64748b" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2.5l8.5 4.75v9.5L12 21.5l-8.5-4.75v-9.5z"/><path d="M12 12l8.5-4.75M12 12v9.5M12 12L3.5 7.25"/></svg>';
+const DND_TYPE = 'application/x-qr-items';
+
+const folderById = (id) => state.folders.find((f) => f.id === id) || null;
+const childFolders = (id) => state.folders.filter((f) => (f.parent_id || null) === (id || null)).sort((a, b) => a.name.localeCompare(b.name, 'cs'));
+const partsIn = (id) => state.parts.filter((p) => (p.folder_id || null) === (id || null));
+function descendantIds(id) {
+  const out = [id];
+  for (let i = 0; i < out.length; i++) state.folders.forEach((f) => { if (f.parent_id === out[i]) out.push(f.id); });
+  return out;
+}
+const partsDeep = (id) => { const ids = new Set(descendantIds(id)); return state.parts.filter((p) => ids.has(p.folder_id)); };
+function pathOf(id) {
+  const path = [];
+  for (let f = folderById(id), guard = 0; f && guard < 100; f = folderById(f.parent_id), guard++) path.unshift(f);
+  return path;
+}
+const pathText = (id) => pathOf(id).map((f) => f.name).join(' / ');
+const plural = (n, one, few, many) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+
+function currentFolderFromHash() {
+  const m = location.hash.match(/f=([0-9a-f-]{36})/);
+  return m && folderById(m[1]) ? m[1] : null;
+}
+function openFolder(id) {
+  state.selected.clear();
+  els.search.value = '';
+  const hash = id ? `#f=${id}` : '';
+  if (location.hash !== hash) history.pushState(null, '', hash || location.pathname);
+  state.folder = id;
+  renderList();
+  syncUploadTarget();
+}
+function syncUploadTarget() {
+  const f = folderById(state.folder);
+  els.uploadTarget.innerHTML = f ? `Ukládá se do: ${ICON_FOLDER}<b>${esc(pathText(f.id))}</b>` : '';
+  els.uploadTarget.hidden = !f;
+  if (state.mode.type === 'new' && !state.pending) els.isPublic.checked = Boolean(f?.is_public);
+}
+
+// --------------------------------------------------------------- načtení
 async function loadParts() {
-  const { data, error } = await supabase.from('parts').select('*').order('updated_at', { ascending: false });
+  const [{ data, error }, fres] = await Promise.all([
+    supabase.from('parts').select('*').order('updated_at', { ascending: false }),
+    supabase.from('folders').select('*').order('name'),
+  ]);
   if (error) {
     const setupProblem = { PGRST205: 'V databázi chybí tabulka „parts“.', '42P01': 'V databázi chybí tabulka „parts“.',
       42501: 'Databáze nemá nastavená oprávnění k tabulce „parts“.' }[error.code];
@@ -213,26 +286,99 @@ async function loadParts() {
     return;
   }
   state.parts = data;
+  state.foldersReady = !fres.error;
+  state.folders = fres.error ? [] : fres.data;
+  if (state.folder && !folderById(state.folder)) state.folder = null;
+  for (const key of [...state.selected]) {
+    const [t, id] = key.split(':');
+    if (t === 'f' ? !folderById(id) : !state.parts.some((p) => p.id === id)) state.selected.delete(key);
+  }
   renderList();
+  syncUploadTarget();
 }
 
+// --------------------------------------------------------------- vykreslení
 function renderList() {
   const q = slugify(els.search.value);
-  const list = state.parts.filter((p) => !q || p.slug.includes(q) || slugify(p.name).includes(q) || (p.old_slugs || []).some((o) => o.includes(q)));
-  els.count.textContent = state.parts.length ? `(${state.parts.length})` : '';
-  if (!list.length) {
-    els.list.innerHTML = `<div class="empty">${state.parts.length ? 'Nic nenalezeno.' : 'Zatím žádné díly. Nahrajte první soubor výše.'}</div>`;
-    return;
+  els.newFolder.hidden = !state.foldersReady || Boolean(q);
+  els.count.textContent = state.parts.length ? `${plural(state.parts.length, 'díl', 'díly', 'dílů')} celkem` : '';
+
+  // drobečková navigace
+  if (q) {
+    els.crumbs.innerHTML = '<span class="crumb current">Výsledky hledání</span>';
+  } else {
+    const crumbs = [{ id: '', name: 'Všechny díly' }, ...pathOf(state.folder).map((f) => ({ id: f.id, name: f.name }))];
+    els.crumbs.innerHTML = crumbs.map((c, i) => i === crumbs.length - 1
+      ? `<span class="crumb current" data-drop="${c.id}">${i === 0 ? '' : ICON_FOLDER}${esc(c.name)}</span>`
+      : `<button class="crumb" data-open="${c.id}" data-drop="${c.id}">${esc(c.name)}</button><span class="crumb-sep">›</span>`).join('');
   }
-  els.list.innerHTML = list.map((p) => `
-    <div class="part" data-id="${p.id}">
+
+  let folders, parts;
+  if (q) {
+    folders = state.folders.filter((f) => slugify(f.name).includes(q));
+    parts = state.parts.filter((p) => p.slug.includes(q) || slugify(p.name).includes(q) || (p.old_slugs || []).some((o) => o.includes(q)));
+  } else {
+    folders = state.foldersReady ? childFolders(state.folder) : [];
+    parts = state.foldersReady ? partsIn(state.folder) : state.parts;
+  }
+
+  if (!folders.length && !parts.length) {
+    els.list.innerHTML = `<div class="empty">${q ? 'Nic nenalezeno.' : state.parts.length || state.folders.length
+      ? 'Složka je prázdná. Nahrajte sem díl, nebo sem přetáhněte existující.' : 'Zatím žádné díly. Nahrajte první soubor výše.'}</div>`;
+  } else {
+    els.list.innerHTML = folders.map((f) => folderRow(f, q)).join('') + parts.map((p) => partRow(p, q)).join('');
+    // přepínač složky: zapnuto = všechny díly veřejné, napůl = smíšené
+    els.list.querySelectorAll('[data-fpub]').forEach((input) => {
+      const deep = partsDeep(input.closest('[data-fid]').dataset.fid);
+      const pub = deep.filter((p) => p.is_public).length;
+      input.indeterminate = pub > 0 && pub < deep.length;
+    });
+  }
+  if (!state.foldersReady && state.parts.length) {
+    els.list.insertAdjacentHTML('afterbegin', '<div class="empty note">Pro složky je potřeba v Supabase znovu spustit <code>supabase/schema.sql</code>.</div>');
+  }
+  renderBulk();
+}
+
+function folderRow(f, q) {
+  const deep = partsDeep(f.id);
+  const nFolders = childFolders(f.id).length, nParts = partsIn(f.id).length;
+  const pub = deep.filter((p) => p.is_public).length;
+  const allPublic = deep.length ? pub === deep.length : f.is_public;
+  const key = `f:${f.id}`;
+  return `
+    <div class="part row-folder" data-fid="${f.id}" data-drop="${f.id}" draggable="true">
+      <input type="checkbox" class="pick" data-key="${key}" ${state.selected.has(key) ? 'checked' : ''} aria-label="Vybrat">
+      <button class="row-open" data-open="${f.id}">
+        <span class="row-icon">${ICON_FOLDER}</span>
+        <span class="part-main">
+          <span class="part-name">${esc(f.name)}</span>
+          <span class="part-sub">${q && f.parent_id ? `<span>📁 ${esc(pathText(f.parent_id))}</span>` : ''}
+            <span>${[nFolders ? plural(nFolders, 'složka', 'složky', 'složek') : '', plural(nParts, 'díl', 'díly', 'dílů')].filter(Boolean).join(' · ')}</span>
+            ${deep.length ? `<span>${pub === deep.length ? 'vše veřejné' : pub ? `${pub} z ${deep.length} veřejných` : 'vše soukromé'}</span>` : ''}</span>
+        </span>
+      </button>
+      <div class="part-actions">
+        <label class="switch" title="Veřejnost všech dílů ve složce (včetně podsložek)">
+          <input type="checkbox" data-fpub ${allPublic ? 'checked' : ''}><i></i><span>Veřejné</span></label>
+        <button class="btn small ghost icon-btn" data-menu="folder" aria-label="Další akce">⋯</button>
+      </div>
+    </div>`;
+}
+
+function partRow(p, q) {
+  const key = `p:${p.id}`;
+  return `
+    <div class="part" data-id="${p.id}" draggable="true">
+      <input type="checkbox" class="pick" data-key="${key}" ${state.selected.has(key) ? 'checked' : ''} aria-label="Vybrat">
+      <span class="row-icon">${ICON_PART}</span>
       <div class="part-main">
         <div class="part-name">${esc(p.name)} <span class="badge">rev. ${p.revision}</span>
           ${p.is_public ? '<span class="badge public">Veřejný</span>' : ''}</div>
         <div class="part-sub">
+          ${q && p.folder_id ? `<span>📁 ${esc(pathText(p.folder_id))}</span>` : ''}
           <span class="mono">/v/${esc(p.slug)}</span>
           ${p.dims_mm ? `<span>${esc(p.dims_mm)}</span>` : ''}
-          ${p.size_bytes ? `<span>${formatBytes(p.size_bytes)}</span>` : ''}
           <span>${formatDate(p.updated_at)}</span>
         </div>
       </div>
@@ -241,11 +387,309 @@ function renderList() {
           <input type="checkbox" data-pub ${p.is_public ? 'checked' : ''}><i></i><span>Veřejný</span></label>
         <button class="btn small primary-soft" data-act="qr">QR kód</button>
         <a class="btn small ghost" href="${partPath(p.slug)}" target="_blank" rel="noopener">Otevřít 3D</a>
-        <button class="btn small ghost" data-act="edit">Upravit</button>
-        <button class="btn small ghost" data-act="rev">Nová revize</button>
-        <button class="btn small danger-ghost" data-act="del" aria-label="Smazat">Smazat</button>
+        <button class="btn small ghost icon-btn" data-menu="part" aria-label="Další akce">⋯</button>
       </div>
-    </div>`).join('');
+    </div>`;
+}
+
+function renderBulk() {
+  const n = state.selected.size;
+  els.bulk.hidden = !n;
+  els.bulkN.textContent = n ? plural(n, 'položka', 'položky', 'položek') : '';
+}
+
+// ------------------------------------------------------------------ události
+function bindExplorer() {
+  els.newFolder.onclick = createFolder;
+  window.addEventListener('popstate', () => { state.folder = currentFolderFromHash(); state.selected.clear(); renderList(); syncUploadTarget(); });
+
+  els.crumbs.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-open]');
+    if (b) openFolder(b.dataset.open || null);
+  });
+
+  els.list.addEventListener('click', (e) => {
+    const open = e.target.closest('[data-open]');
+    if (open) return openFolder(open.dataset.open || null);
+    const menuBtn = e.target.closest('[data-menu]');
+    if (menuBtn) return openMenu(menuBtn);
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const part = state.parts.find((p) => p.id === btn.closest('[data-id]').dataset.id);
+    if (part && btn.dataset.act === 'qr') openQr(part);
+  });
+
+  els.list.addEventListener('change', (e) => {
+    const pick = e.target.closest('.pick');
+    if (pick) { pick.checked ? state.selected.add(pick.dataset.key) : state.selected.delete(pick.dataset.key); renderBulk(); return; }
+    const sw = e.target.closest('[data-pub]');
+    if (sw) {
+      const part = state.parts.find((p) => p.id === sw.closest('[data-id]').dataset.id);
+      if (part) togglePublic(part, sw.checked, sw);
+      return;
+    }
+    const fsw = e.target.closest('[data-fpub]');
+    if (fsw) setFolderPublic(folderById(fsw.closest('[data-fid]').dataset.fid), fsw.checked, fsw);
+  });
+
+  // hromadné akce
+  els.bulk.addEventListener('click', async (e) => {
+    const act = e.target.closest('[data-bulk]')?.dataset.bulk;
+    if (!act) return;
+    const keys = [...state.selected];
+    if (act === 'clear') { state.selected.clear(); renderList(); }
+    if (act === 'move') openMoveDialog(keys);
+    if (act === 'public' || act === 'private') await setPublicMany(keys, act === 'public');
+    if (act === 'delete') await deleteMany(keys);
+  });
+
+  // přetahování myší (PC): díly a složky na složku nebo na drobečkovou navigaci
+  const dragKeys = (row) => {
+    const key = row.dataset.fid ? `f:${row.dataset.fid}` : `p:${row.dataset.id}`;
+    return state.selected.has(key) ? [...state.selected] : [key];
+  };
+  els.list.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('[draggable="true"]');
+    if (!row) return;
+    e.dataTransfer.setData(DND_TYPE, JSON.stringify(dragKeys(row)));
+    e.dataTransfer.effectAllowed = 'move';
+    row.classList.add('dragging');
+  });
+  els.list.addEventListener('dragend', (e) => e.target.closest?.('.dragging')?.classList.remove('dragging'));
+  for (const zone of [els.list, els.crumbs]) {
+    zone.addEventListener('dragover', (e) => {
+      const t = e.target.closest('[data-drop]');
+      if (!t || !e.dataTransfer.types.includes(DND_TYPE)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      zone.querySelectorAll('.drop-over').forEach((x) => x !== t && x.classList.remove('drop-over'));
+      t.classList.add('drop-over');
+    });
+    zone.addEventListener('dragleave', (e) => { const t = e.target.closest('[data-drop]'); if (t && !t.contains(e.relatedTarget)) t.classList.remove('drop-over'); });
+    zone.addEventListener('drop', (e) => {
+      const t = e.target.closest('[data-drop]');
+      if (!t || !e.dataTransfer.types.includes(DND_TYPE)) return;
+      e.preventDefault();
+      t.classList.remove('drop-over');
+      moveItems(JSON.parse(e.dataTransfer.getData(DND_TYPE)), t.dataset.drop || null);
+    });
+  }
+
+  // kontextové menu
+  document.addEventListener('click', (e) => { if (!els.menu.hidden && !e.target.closest('#menu, [data-menu]')) closeMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+  window.addEventListener('scroll', closeMenu, { passive: true });
+  els.menu.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mact]');
+    if (!b) return;
+    const { kind, id } = els.menu.dataset;
+    closeMenu();
+    const part = kind === 'part' ? state.parts.find((p) => p.id === id) : null;
+    const folder = kind === 'folder' ? folderById(id) : null;
+    switch (b.dataset.mact) {
+      case 'edit': return openEdit(part);
+      case 'rev': return startRevision(part);
+      case 'move': return openMoveDialog([`${kind === 'part' ? 'p' : 'f'}:${id}`]);
+      case 'del': return part ? deletePart(part) : deleteFolder(folder);
+      case 'rename': return renameFolder(folder);
+      case 'open': return openFolder(id);
+    }
+  });
+
+  // dialog přesunu
+  els.moveTree.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-target]');
+    if (!b || b.disabled) return;
+    els.moveTree.querySelectorAll('.on').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    moveState.target = b.dataset.target || null;
+    els.moveOk.disabled = false;
+  });
+  els.moveOk.onclick = async () => { els.moveDialog.close(); await moveItems(moveState.keys, moveState.target); };
+  els.moveCancel.onclick = () => els.moveDialog.close();
+  els.moveNew.onclick = async () => {
+    const name = await askText('Nová složka', '', 'Vytvořit');
+    if (!name) return;
+    const parent = moveState.target ?? null;
+    const { data, error } = await supabase.from('folders').insert({ name, parent_id: parent, is_public: Boolean(folderById(parent)?.is_public) }).select().single();
+    if (error) return toast(`Složku nejde vytvořit: ${error.message}`, 'error');
+    state.folders.push(data);
+    moveState.target = data.id;
+    renderMoveTree();
+  };
+
+  // dialog pro název
+  els.promptOk.onclick = () => { els.promptDialog.close('ok'); };
+  els.promptCancel.onclick = () => els.promptDialog.close('cancel');
+  els.promptInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); els.promptDialog.close('ok'); } });
+}
+
+// ------------------------------------------------------------------- menu
+function openMenu(btn) {
+  const row = btn.closest('[data-id], [data-fid]');
+  const kind = btn.dataset.menu;
+  const id = kind === 'part' ? row.dataset.id : row.dataset.fid;
+  if (!els.menu.hidden && els.menu.dataset.id === id) return closeMenu();
+  els.menu.dataset.kind = kind;
+  els.menu.dataset.id = id;
+  els.menu.innerHTML = kind === 'part' ? `
+      <button data-mact="edit">Upravit název / odkaz</button>
+      <button data-mact="rev">Nahrát novou revizi</button>
+      <button data-mact="move">Přesunout do složky…</button>
+      <hr><button data-mact="del" class="danger">Smazat díl</button>` : `
+      <button data-mact="open">Otevřít</button>
+      <button data-mact="rename">Přejmenovat</button>
+      <button data-mact="move">Přesunout do složky…</button>
+      <hr><button data-mact="del" class="danger">Smazat složku</button>`;
+  els.menu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const mw = els.menu.offsetWidth, mh = els.menu.offsetHeight;
+  const left = Math.max(8, Math.min(r.right - mw, window.innerWidth - mw - 8));
+  const top = r.bottom + mh + 8 > window.innerHeight ? r.top - mh - 4 : r.bottom + 4;
+  els.menu.style.left = `${left}px`;
+  els.menu.style.top = `${Math.max(8, top)}px`;
+}
+function closeMenu() { els.menu.hidden = true; els.menu.dataset.id = ''; }
+
+// --------------------------------------------------------------- dialog s textem
+function askText(title, value = '', okText = 'Uložit') {
+  els.promptTitle.textContent = title;
+  els.promptInput.value = value;
+  els.promptOk.textContent = okText;
+  els.promptDialog.returnValue = '';
+  els.promptDialog.showModal();
+  setTimeout(() => { els.promptInput.focus(); els.promptInput.select(); }, 30);
+  return new Promise((resolve) => {
+    els.promptDialog.addEventListener('close', () => {
+      const v = els.promptInput.value.trim();
+      resolve(els.promptDialog.returnValue === 'ok' && v ? v.slice(0, 120) : null);
+    }, { once: true });
+  });
+}
+
+// ------------------------------------------------------------------ složky
+async function createFolder() {
+  const name = await askText('Nová složka', '', 'Vytvořit');
+  if (!name) return;
+  const parent = folderById(state.folder);
+  const { error } = await supabase.from('folders').insert({ name, parent_id: state.folder, is_public: Boolean(parent?.is_public) });
+  if (error) return toast(`Složku nejde vytvořit: ${error.message}`, 'error');
+  toast(`Složka „${name}“ vytvořena.`);
+  await loadParts();
+}
+
+async function renameFolder(f) {
+  const name = await askText('Přejmenovat složku', f.name);
+  if (!name || name === f.name) return;
+  const { error } = await supabase.from('folders').update({ name }).eq('id', f.id);
+  if (error) return toast(`Přejmenování selhalo: ${error.message}`, 'error');
+  await loadParts();
+}
+
+async function deleteFolder(f) {
+  const deepParts = partsDeep(f.id).length, sub = descendantIds(f.id).length - 1;
+  const parentName = folderById(f.parent_id)?.name || 'Všechny díly';
+  const directParts = partsIn(f.id).length, directFolders = childFolders(f.id).length;
+  const msg = directParts || directFolders
+    ? `Smazat složku „${f.name}“?\n\nObsah (${plural(deepParts, 'díl', 'díly', 'dílů')}${sub ? `, ${plural(sub, 'podsložka', 'podsložky', 'podsložek')}` : ''}) se NESMAŽE – přesune se do „${parentName}“.`
+    : `Smazat prázdnou složku „${f.name}“?`;
+  if (!confirm(msg)) return;
+  const parent = f.parent_id || null;
+  const r1 = await supabase.from('parts').update({ folder_id: parent }).eq('folder_id', f.id);
+  const r2 = await supabase.from('folders').update({ parent_id: parent }).eq('parent_id', f.id);
+  const r3 = await supabase.from('folders').delete().eq('id', f.id);
+  const err = r1.error || r2.error || r3.error;
+  if (err) toast(`Smazání složky selhalo: ${err.message}`, 'error');
+  else toast(`Složka „${f.name}“ smazána.`);
+  if (state.folder === f.id) openFolder(parent);
+  await loadParts();
+}
+
+// přesun dílů i složek (kontrola, aby se složka nepřesunula sama do sebe)
+async function moveItems(keys, target) {
+  target = target || null;
+  const folderIds = keys.filter((k) => k.startsWith('f:')).map((k) => k.slice(2));
+  const partIds = keys.filter((k) => k.startsWith('p:')).map((k) => k.slice(2));
+  const forbidden = new Set(folderIds.flatMap(descendantIds));
+  if (target && forbidden.has(target)) return toast('Složku nejde přesunout do sebe sama ani do své podsložky.', 'error');
+  const movingFolders = folderIds.filter((id) => (folderById(id)?.parent_id || null) !== target);
+  const movingParts = partIds.filter((id) => (state.parts.find((p) => p.id === id)?.folder_id || null) !== target);
+  if (!movingFolders.length && !movingParts.length) return;
+  const errs = [];
+  if (movingFolders.length) { const { error } = await supabase.from('folders').update({ parent_id: target }).in('id', movingFolders); if (error) errs.push(error); }
+  if (movingParts.length) { const { error } = await supabase.from('parts').update({ folder_id: target }).in('id', movingParts); if (error) errs.push(error); }
+  if (errs.length) toast(`Přesun selhal: ${errs[0].message}`, 'error');
+  else toast(`Přesunuto do „${folderById(target)?.name || 'Všechny díly'}“: ${plural(movingFolders.length + movingParts.length, 'položka', 'položky', 'položek')}.`);
+  state.selected.clear();
+  await loadParts();
+}
+
+const moveState = { keys: [], target: null };
+function openMoveDialog(keys) {
+  moveState.keys = keys;
+  moveState.target = undefined;
+  els.moveTitle.textContent = `Přesunout ${plural(keys.length, 'položku', 'položky', 'položek')} do…`;
+  els.moveOk.disabled = true;
+  renderMoveTree();
+  els.moveDialog.showModal();
+}
+function renderMoveTree() {
+  const forbidden = new Set(moveState.keys.filter((k) => k.startsWith('f:')).flatMap((k) => descendantIds(k.slice(2))));
+  const rows = [`<button data-target="" class="${moveState.target === null ? 'on' : ''}">🗂️ Všechny díly (nejvyšší úroveň)</button>`];
+  const walk = (parent, depth) => childFolders(parent).forEach((f) => {
+    const dis = forbidden.has(f.id);
+    rows.push(`<button data-target="${f.id}" style="padding-left:${0.7 + depth * 1.1}rem" ${dis ? 'disabled' : ''} class="${moveState.target === f.id ? 'on' : ''}">${ICON_FOLDER}<span>${esc(f.name)}</span></button>`);
+    walk(f.id, depth + 1);
+  });
+  walk(null, 1);
+  els.moveTree.innerHTML = rows.join('');
+  els.moveOk.disabled = moveState.target === undefined;
+}
+
+// veřejnost celé složky (včetně podsložek) + výchozí stav pro nově nahrané díly
+async function setFolderPublic(f, on, input) {
+  const deep = partsDeep(f.id);
+  const change = deep.filter((p) => Boolean(p.is_public) !== on);
+  if (change.length && !confirm(`${on ? 'Zveřejnit' : 'Skrýt'} ${plural(change.length, 'díl', 'díly', 'dílů')} ve složce „${f.name}“ (včetně podsložek)?\n\n${on
+    ? 'Kdo naskenuje jejich QR kód, uvidí model bez přihlášení.' : 'Jejich QR kódy budou zase vyžadovat přihlášení.'}`)) {
+    input.checked = !on;
+    return;
+  }
+  input.disabled = true;
+  await supabase.from('folders').update({ is_public: on }).in('id', descendantIds(f.id));
+  await setPublicParts(change, on);
+  await loadParts();
+}
+
+async function setPublicMany(keys, on) {
+  const ids = new Set(keys.filter((k) => k.startsWith('p:')).map((k) => k.slice(2)));
+  const folders = keys.filter((k) => k.startsWith('f:')).map((k) => k.slice(2));
+  folders.forEach((fid) => partsDeep(fid).forEach((p) => ids.add(p.id)));
+  const change = state.parts.filter((p) => ids.has(p.id) && Boolean(p.is_public) !== on);
+  if (folders.length) await supabase.from('folders').update({ is_public: on }).in('id', folders.flatMap(descendantIds));
+  await setPublicParts(change, on);
+  state.selected.clear();
+  await loadParts();
+}
+
+async function setPublicParts(parts, on) {
+  let ok = 0;
+  for (const [i, p] of parts.entries()) {
+    toast(`${on ? 'Zveřejňuji' : 'Skrývám'} ${i + 1} / ${parts.length}: ${p.name}`);
+    try { await setPartPublic(p, on); ok++; } catch (e) { console.error(e); toast(`${p.name}: ${e.message}`, 'error'); }
+  }
+  if (parts.length) toast(`${on ? 'Zveřejněno' : 'Skryto'}: ${plural(ok, 'díl', 'díly', 'dílů')}${ok < parts.length ? ` (chyby: ${parts.length - ok})` : ''}.`);
+}
+
+async function deleteMany(keys) {
+  const partIds = keys.filter((k) => k.startsWith('p:')).map((k) => k.slice(2));
+  const folderIds = keys.filter((k) => k.startsWith('f:')).map((k) => k.slice(2));
+  if (folderIds.length) return toast('Složky mažte jednotlivě přes ⋯ (jejich obsah se přesune o úroveň výš).', 'error');
+  if (!confirm(`Opravdu smazat ${plural(partIds.length, 'díl', 'díly', 'dílů')}?\n\nJejich QR kódy přestanou fungovat.`)) return;
+  for (const id of partIds) { const p = state.parts.find((x) => x.id === id); if (p) await deletePart(p, true); }
+  state.selected.clear();
+  toast(`Smazáno: ${plural(partIds.length, 'díl', 'díly', 'dílů')}.`);
+  await loadParts();
 }
 
 // ------------------------------------------------------------ nahrávání
@@ -381,6 +825,7 @@ function resetUpload() {
   els.slug.value = randomSlug();
   els.isPublic.checked = false;
   els.fileInfo.hidden = true;
+  if (els.uploadTarget) syncUploadTarget(); // výchozí veřejnost podle otevřené složky
   updateUploadButton();
 }
 
@@ -396,7 +841,7 @@ async function doUpload() {
       const slug = els.slug.value.replace(/-+$/g, '');
       if (!SLUG_RE.test(slug)) throw new Error('Odkaz smí obsahovat jen malá písmena bez diakritiky, čísla a pomlčky.');
       if (await slugTaken(slug)) throw new Error(`Odkaz „${slug}“ už používá jiný díl. Zvolte jiný.`);
-      const { data, error } = await supabase.from('parts').insert({ name, slug, is_public: els.isPublic.checked }).select().single();
+      const { data, error } = await supabase.from('parts').insert({ name, slug, is_public: els.isPublic.checked, ...(state.foldersReady ? { folder_id: state.folder } : {}) }).select().single();
       if (error) {
         if (error.code === '23505') throw new Error(`Adresa „${slug}“ už existuje. Zvolte jinou, nebo nahrajte novou revizi existujícího dílu.`);
         if (error.code === '42501') throw new Error('Databáze nemá nastavená oprávnění. V Supabase znovu spusť celý soubor supabase/schema.sql (SQL Editor → Run).');
@@ -472,27 +917,31 @@ async function uploadRevision(part, p) {
 }
 
 // zapnutí / vypnutí veřejného zobrazení = přesun souboru mezi úložišti
+async function setPartPublic(part, on) {
+  const source = part.public_path ? { bucket: PUBLIC_BUCKET, path: part.public_path }
+    : part.file_path ? { bucket: BUCKET, path: part.file_path } : null;
+  let update = { is_public: on };
+  let target = null;
+  if (source && (on ? !part.public_path : !part.file_path)) {
+    const { data: blob, error } = await supabase.storage.from(source.bucket).download(source.path);
+    if (error) throw new Error(`Soubor modelu nejde načíst: ${error.message}`);
+    target = storageTarget({ ...part, is_public: on }, part.revision);
+    await putFile(target, blob);
+    update = { ...update, file_path: on ? null : target.path, public_path: on ? target.path : null };
+  }
+  const { error } = await supabase.from('parts').update(update).eq('id', part.id);
+  if (error) {
+    if (target) await supabase.storage.from(target.bucket).remove([target.path]);
+    if (/is_public|public_path/.test(error.message)) throw new Error('Databáze nemá sloupce pro veřejné modely – spusťte znovu celý supabase/schema.sql.');
+    throw error;
+  }
+  if (target) await supabase.storage.from(source.bucket).remove([source.path]);
+}
+
 async function togglePublic(part, on, input) {
   input.disabled = true;
   try {
-    const source = part.public_path ? { bucket: PUBLIC_BUCKET, path: part.public_path }
-      : part.file_path ? { bucket: BUCKET, path: part.file_path } : null;
-    let update = { is_public: on };
-    let target = null;
-    if (source) {
-      const { data: blob, error } = await supabase.storage.from(source.bucket).download(source.path);
-      if (error) throw new Error(`Soubor modelu nejde načíst: ${error.message}`);
-      target = storageTarget({ ...part, is_public: on }, part.revision);
-      await putFile(target, blob);
-      update = { ...update, file_path: on ? null : target.path, public_path: on ? target.path : null };
-    }
-    const { error } = await supabase.from('parts').update(update).eq('id', part.id);
-    if (error) {
-      if (target) await supabase.storage.from(target.bucket).remove([target.path]);
-      if (/is_public|public_path/.test(error.message)) throw new Error('Databáze nemá sloupce pro veřejné modely – spusťte znovu celý supabase/schema.sql.');
-      throw error;
-    }
-    if (source) await supabase.storage.from(source.bucket).remove([source.path]);
+    await setPartPublic(part, on);
     toast(on ? `„${part.name}“ je veřejný – QR kód funguje i bez přihlášení.` : `„${part.name}“ je zase jen pro přihlášené.`);
     await loadParts();
   } catch (e) {
@@ -504,13 +953,14 @@ async function togglePublic(part, on, input) {
   }
 }
 
-async function deletePart(part) {
-  if (!confirm(`Opravdu smazat „${part.name}“?\n\nQR kód /v/${part.slug} na výkresech přestane fungovat.`)) return;
+async function deletePart(part, silent = false) {
+  if (!silent && !confirm(`Opravdu smazat „${part.name}“?\n\nQR kód /v/${part.slug} na výkresech přestane fungovat.`)) return;
   const { data: files } = await supabase.storage.from(BUCKET).list(part.id);
   if (files?.length) await supabase.storage.from(BUCKET).remove(files.map((f) => `${part.id}/${f.name}`));
   if (part.public_path) await supabase.storage.from(PUBLIC_BUCKET).remove([part.public_path]);
   const { error } = await supabase.from('parts').delete().eq('id', part.id);
   if (error) return toast(`Smazání selhalo: ${error.message}`, 'error');
+  if (silent) return;
   toast('Díl smazán.');
   await loadParts();
 }

@@ -21,6 +21,19 @@ create table if not exists public.parts (
   updated_by      uuid default auth.uid() references auth.users(id) on delete set null
 );
 
+-- Složky (jako v průzkumníku, libovolně vnořené) – doplněno ve verzi 3
+create table if not exists public.folders (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null check (char_length(name) between 1 and 120),
+  parent_id  uuid references public.folders(id) on delete set null,   -- null = nejvyšší úroveň
+  is_public  boolean not null default false,                         -- výchozí stav pro nově nahrané díly
+  created_at timestamptz not null default now(),
+  created_by uuid default auth.uid() references auth.users(id) on delete set null
+);
+alter table public.parts add column if not exists folder_id uuid references public.folders(id) on delete set null;
+create index if not exists parts_folder_idx on public.parts(folder_id);
+create index if not exists folders_parent_idx on public.folders(parent_id);
+
 -- Veřejné modely a změny odkazu (doplněno ve verzi 2 – pro existující databázi se sloupce přidají)
 alter table public.parts add column if not exists is_public   boolean not null default false; -- zobrazit bez přihlášení
 alter table public.parts add column if not exists public_path text;                            -- soubor v bucketu "public-models"
@@ -52,12 +65,19 @@ create policy "parts_insert_auth" on public.parts for insert to authenticated wi
 create policy "parts_update_auth" on public.parts for update to authenticated using (true) with check (true);
 create policy "parts_delete_auth" on public.parts for delete to authenticated using (true);
 
+-- složky: stejná pravidla jako díly (jen přihlášení)
+alter table public.folders enable row level security;
+drop policy if exists "folders_all_auth" on public.folders;
+create policy "folders_all_auth" on public.folders for all to authenticated using (true) with check (true);
+
 -- Oprávnění k tabulce: nové projekty Supabase je k novým tabulkám nepřidávají
 -- automaticky (jinak chyba "permission denied for table parts").
 -- Přihlášení smí číst/zapisovat (dál je hlídá RLS výše), nepřihlášený (anon) nesmí nic.
 grant usage on schema public to authenticated, anon;
 grant select, insert, update, delete on table public.parts to authenticated;
 revoke all on table public.parts from anon;   -- nepřihlášený NEVIDÍ tabulku (ani seznam veřejných dílů)
+grant select, insert, update, delete on table public.folders to authenticated;
+revoke all on table public.folders from anon;
 
 -- Veřejný díl pro nepřihlášené: jen podle přesného odkazu a jen když je veřejný.
 -- Nevrací seznam, takže odkazy nejde vylistovat; náhodný odkaz (≈60 bitů) nejde uhodnout zkoušením.
