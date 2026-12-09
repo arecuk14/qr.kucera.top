@@ -4,15 +4,44 @@ import { esc } from './ui.js';
 const app = document.getElementById('app');
 const VIEW_RE = /^\/v\/([a-z0-9][a-z0-9-]{0,79})\/?$/;
 
+// Je přihlášený účet členem (smí k neveřejným modelům)? null = nelze zjistit (starší databáze) → nechat projít.
+let memberCache = { uid: null, value: null };
+async function isMember(session) {
+  if (!session) return false;
+  if (memberCache.uid === session.user.id) return memberCache.value;
+  const { data, error } = await supabase.rpc('is_member');
+  memberCache = { uid: session.user.id, value: error ? null : Boolean(data) };
+  return memberCache.value;
+}
+
+function renderNoAccess(session) {
+  document.body.className = 'page-auth';
+  app.innerHTML = `
+    <main class="auth"><div class="card auth-card">
+      <div class="brand"><span class="logo"></span>QR modely</div>
+      <h1>Účet nemá přístup</h1>
+      <p class="muted">Jste přihlášeni jako <b>${esc(session.user.email)}</b>, ale tento účet zatím nemá povolený přístup
+        k dílům. Požádejte správce, aby vás přidal.</p>
+      <button class="btn big" id="logout">Odhlásit se</button>
+    </div></main>`;
+  document.getElementById('logout').onclick = () => supabase.auth.signOut();
+}
+
 async function route() {
-  const { data: { session } } = await supabase.auth.getSession();
+  let { data: { session } } = await supabase.auth.getSession();
+  const realSession = session;
   const match = location.pathname.match(VIEW_RE);
+  if (session && (await isMember(session)) === false) {
+    // přihlášený, ale ne člen: veřejné modely uvidí jako nepřihlášený, přehled ne
+    if (!match) return renderNoAccess(session);
+    session = null;
+  }
 
   if (match) {
     // veřejný model se zobrazí i bez přihlášení; soukromý (nebo neexistující) → přihlášení
     const { renderViewer } = await import('./viewer.js');
     const result = await renderViewer(app, match[1], session);
-    if (result === 'login') return renderLogin(true);
+    if (result === 'login') return realSession ? renderNoAccess(realSession) : renderLogin(true);
     return;
   }
   if (!session) return renderLogin(false);
@@ -81,10 +110,12 @@ function isNetworkError(error) {
 }
 
 supabase.auth.onAuthStateChange((event) => {
-  if (event === 'SIGNED_OUT') route();
+  if (event === 'SIGNED_OUT') { memberCache = { uid: null, value: null }; route(); }
 });
 
 if (!window.__appBlocked) route().catch((e) => {
   console.error(e);
-  app.innerHTML = `<div class="splash"><p>Aplikaci se nepodařilo spustit.<br><small>${esc(e.message)}</small></p></div>`;
+  window.__appErrors?.push(String(e?.stack || e?.message || e));
+  if (window.__appFail) window.__appFail('Aplikaci se nepodařilo spustit', `<p>${esc(e.message)}</p>${window.__appDetails ? window.__appDetails() : ''}`);
+  else app.innerHTML = `<div class="splash"><p>Aplikaci se nepodařilo spustit.<br><small>${esc(e.message)}</small></p></div>`;
 });

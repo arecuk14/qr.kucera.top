@@ -11,15 +11,15 @@
   <script type="importmap">
   {
     "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-      "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2.120.0",
-      "qrcode": "https://esm.sh/qrcode@1.5.4",
-      "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.10.0/build/index.module.js"
+      "three": "/vendor/three/build/three.module.js",
+      "three/addons/": "/vendor/three/examples/jsm/",
+      "qrcode": "/vendor/qrcode/qrcode.esm.js",
+      "three-mesh-bvh": "/vendor/three-mesh-bvh/index.module.js"
     }
   }
   </script>
   <script src="/config.js"></script>
+  <script src="/vendor/supabase/supabase.umd.js"></script>
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
@@ -36,6 +36,30 @@
           '<h1 style="font-size:22px;margin:0 0 12px">' + title + '</h1>' + html + '</div>';
       }
       window.__appFail = fail;
+
+      // zachycení chyb (nenačtený skript, chyba v aplikaci) → místo bílé stránky ukázat, co se stalo
+      var errors = window.__appErrors = [];
+      var stuck = function () { return document.querySelector('#app > .splash'); };
+      var details = function () {
+        return (errors.length ? '<details style="margin-top:10px"><summary>Technické podrobnosti</summary><pre style="white-space:pre-wrap;font-size:12px;color:#64748b">'
+          + errors.slice(0, 5).join('\n').replace(/[<>&]/g, '') + '</pre></details>' : '')
+          + '<p><button onclick="location.reload()" style="font:inherit;font-weight:600;padding:10px 16px;border-radius:10px;border:0;background:#2563eb;color:#fff;cursor:pointer">Zkusit znovu</button></p>';
+      };
+      window.__appDetails = details;
+      var report = function () {
+        setTimeout(function () {
+          if (stuck()) fail('Aplikace se nenačetla', '<p>Při načítání stránky došlo k chybě. Zkuste stránku obnovit; pokud to nepomůže, vypněte pro tuto stránku blokátor obsahu.</p>' + details());
+        }, 2500);
+      };
+      window.addEventListener('error', function (e) {
+        var t = e.target;
+        errors.push(t && t !== window && (t.src || t.href) ? 'Nenačetl se soubor: ' + (t.src || t.href) : String(e.message || 'chyba'));
+        report();
+      }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        errors.push(String((e.reason && e.reason.message) || e.reason));
+        report();
+      });
       var code = 'background:#f1f5f9;padding:2px 6px;border-radius:5px;font-family:ui-monospace,Menlo,monospace';
 
       if (location.protocol === 'file:') {
@@ -62,9 +86,9 @@
 
       // pojistka: když se aplikace do 15 s nenačte (např. blokovaný internet / CDN)
       setTimeout(function () {
-        if (document.querySelector('#app > .splash')) {
+        if (stuck()) {
           fail('Aplikace se nenačetla',
-            '<p>Nepodařilo se stáhnout potřebné knihovny. Zkontroluj připojení k internetu, vypni blokátor reklam pro tuto stránku a obnov ji.</p>');
+            '<p>Stránka se nenačetla včas. Zkontrolujte připojení k internetu a obnovte ji.</p>' + details());
         }
       }, 15000);
     })();

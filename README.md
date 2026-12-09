@@ -155,7 +155,8 @@ Poznámky:
   data chrání přihlášení + RLS a modely jsou v soukromém úložišti Supabase.
 - Web počítá s během v kořeni domény (`https://www.qr.kucera.top/`), adresa `arecuk14.github.io/qr.kucera.top/` nefunguje.
 - Adresy `/v/<díl>` vrací technicky stav 404 – prohlížeče ani čtečky QR to neřeší.
-- `_headers` GitHub ignoruje (noindex je i v `index.html`).
+- `_headers` GitHub ignoruje (noindex je i v `index.html` – jen říká vyhledávačům, ať stránku neindexují; načtení nijak neomezuje).
+- Náhled nasazení bez nahrání: `./publish.sh --out /tmp/nahled`.
 - Chceš automatické nasazení po každém `git push`? Spusť v Terminálu `gh auth refresh -h github.com -s workflow`
   a přidej workflow pro GitHub Pages (GitHub Actions).
 
@@ -264,6 +265,27 @@ Díly jde řadit do **složek** (libovolně vnořených), jako v průzkumníku:
 - Hromadně jde zaškrtnuté položky také zveřejnit, skrýt nebo smazat.
 - Hledání hledá ve všech složkách a u výsledků ukazuje, ve které složce díl je.
 
+# Zabezpečení neveřejných modelů
+
+Ověřeno proti projektu Supabase s veřejným klíčem (ten, který je v `config.js` a vidí ho každý):
+nepřihlášený **nevidí tabulku dílů ani složek, nevypíše soubory, nestáhne soubor a nenechá si podepsat odkaz**;
+úložiště `models` není veřejné. Neveřejný model se stáhne jen přes dočasný podepsaný odkaz (platí 1 hodinu)
+po přihlášení.
+
+**Jen členové:** samotné přihlášení nestačí – účet musí být v tabulce `members`. Kdyby si někdo založil účet
+(např. zapnutou registrací), k neveřejným modelům se nedostane a uvidí jen „Účet nemá přístup“.
+Při prvním spuštění `schema.sql` se členy stanou všechny dosavadní účty.
+
+⚠️ **Vypni registraci:** Supabase → **Authentication → Sign In / Providers → Allow new users to sign up = vypnuto.**
+(V tvém projektu byla při kontrole zapnutá.) A zkontroluj v *Authentication → Users*, že tam nejsou cizí účty.
+
+**Přidání kolegy:**
+1. Supabase → *Authentication → Users → Add user* (e-mail + heslo, *Auto Confirm User*).
+2. *SQL Editor* → `insert into public.members (user_id) select id from auth.users where email = 'kolega@firma.cz';`
+
+**Odebrání přístupu:** `delete from public.members where user_id = (select id from auth.users where email = 'kolega@firma.cz');`
+(nebo uživatele smazat v *Authentication → Users*).
+
 # Veřejné modely a zabezpečení odkazů
 
 - **Soukromý model** (výchozí): soubor je v soukromém úložišti `models`, telefon ho dostane jen po přihlášení přes
@@ -312,6 +334,11 @@ dokud ho v dashboardu Supabase neprobudíš (*Restore project*). Při běžném 
 pokud web nebudeš týdny používat a potřebuješ jistotu, je to důvod pro Supabase Pro (25 $/měsíc).
 
 # Řešení problémů
+
+- **Stránka se nenačte / ukáže „Aplikace se nenačetla“:** stránka teď místo bílé obrazovky vždy napíše, co se stalo
+  (*Technické podrobnosti*). Všechny knihovny jsou přímo na webu (`web/vendor/`), nic se nestahuje z cizích CDN,
+  takže je neblokují blokátory obsahu. `publish.sh` při každém nasazení ukládá skripty do nové složky `js-<verze>/`,
+  aby prohlížeč nesmíchal nové soubory se starými z mezipaměti.
 
 - **„Stránku nelze otevřít, protože nelze nalézt server“ / Chrome nic nenačte:** adresa nemá DNS záznam. Zkontroluj, že
   QR kód (a adresa v prohlížeči) vede na doménu, která má záznam u Spaceship (`www.qr.kucera.top`). Když Chrome

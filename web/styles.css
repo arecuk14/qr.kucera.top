@@ -248,7 +248,8 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 .v-top { display: flex; align-items: center; gap: .5rem; padding: calc(.6rem + env(safe-area-inset-top)) 1rem .6rem .5rem; background: #fff; border-bottom: 1px solid var(--line); z-index: 2; }
 .v-back { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--text); flex: none; }
 .v-back:active { background: #eef2f7; }
-.v-title { min-width: 0; }
+.v-title { min-width: 0; flex: 1; }
+.v-login { flex: none; }
 .v-name { font-weight: 700; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v-sub { font-size: .8rem; color: var(--muted); }
 

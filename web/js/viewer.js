@@ -18,8 +18,8 @@ import { createSectionComputer } from './section.js';
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const MODEL_VIEWER_URL = 'https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js';
-const SIGNED_URL_TTL = 6 * 60 * 60;
+const MODEL_VIEWER_URL = '/vendor/model-viewer/model-viewer.min.js';
+const SIGNED_URL_TTL = 60 * 60; // dočasný odkaz na soukromý soubor platí 1 hodinu (model se načte hned)
 
 const SNAP_NAMES = {
   center: 'Střed kružnice',
@@ -72,10 +72,11 @@ export async function renderViewer(app, slug, session) {
   app.innerHTML = `
     <div class="viewer">
       <header class="v-top">
-        <a href="/" class="v-back" aria-label="Přehled dílů" ${session ? '' : 'hidden'}>
+        <a href="/" class="v-back" aria-label="${session ? 'Zpět na přehled dílů' : 'Na úvodní stránku'}" title="${session ? 'Přehled dílů' : 'Úvodní stránka'}">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </a>
         <div class="v-title"><div class="v-name">Načítám…</div><div class="v-sub"></div></div>
+        ${session ? '' : '<a href="/" class="btn small v-login">Přihlásit se</a>'}
       </header>
 
       <div class="v-stage" id="stage">
@@ -173,7 +174,7 @@ export async function renderViewer(app, slug, session) {
 
   // ------------------------------------------------------------- načtení GLB
   const loader = new GLTFLoader();
-  loader.setDRACOLoader(new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/'));
+  loader.setDRACOLoader(new DRACOLoader().setDecoderPath('/vendor/three/examples/jsm/libs/draco/gltf/'));
   let gltf;
   try {
     gltf = await loader.loadAsync(modelUrl);

@@ -52,7 +52,33 @@ drop trigger if exists parts_touch on public.parts;
 create trigger parts_touch before update on public.parts
   for each row execute function public.parts_touch();
 
--- 2) Zabezpečení řádků: vidí a mění JEN přihlášení uživatelé -------------
+-- 1b) Členové – jen tyto účty smí k neveřejným modelům ---------------------
+-- Pojistka pro případ, že by šlo založit účet registrací: samotné přihlášení
+-- NESTAČÍ, účet musí být v tabulce members. Nového kolegu přidáte takto:
+--   insert into public.members (user_id) select id from auth.users where email = 'kolega@firma.cz';
+create table if not exists public.members (
+  user_id    uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+alter table public.members enable row level security;
+drop policy if exists "members_self" on public.members;
+create policy "members_self" on public.members for select to authenticated using (user_id = auth.uid());
+revoke all on table public.members from anon;
+grant select on table public.members to authenticated;   -- přes web jde jen zjistit „jsem člen?“, měnit jen v Supabase
+
+-- první spuštění: členy se stanou všechny dosavadní účty (tabulka je prázdná)
+insert into public.members (user_id)
+select id from auth.users
+where not exists (select 1 from public.members)
+on conflict do nothing;
+
+create or replace function public.is_member()
+returns boolean language sql stable security definer set search_path = public
+as $$ select exists (select 1 from public.members where user_id = auth.uid()) $$;
+revoke all on function public.is_member() from public;
+grant execute on function public.is_member() to authenticated;
+
+-- 2) Zabezpečení řádků: vidí a mění JEN přihlášení ČLENOVÉ -----------------
 alter table public.parts enable row level security;
 
 drop policy if exists "parts_select_auth" on public.parts;
@@ -60,15 +86,15 @@ drop policy if exists "parts_insert_auth" on public.parts;
 drop policy if exists "parts_update_auth" on public.parts;
 drop policy if exists "parts_delete_auth" on public.parts;
 
-create policy "parts_select_auth" on public.parts for select to authenticated using (true);
-create policy "parts_insert_auth" on public.parts for insert to authenticated with check (true);
-create policy "parts_update_auth" on public.parts for update to authenticated using (true) with check (true);
-create policy "parts_delete_auth" on public.parts for delete to authenticated using (true);
+create policy "parts_select_auth" on public.parts for select to authenticated using (public.is_member());
+create policy "parts_insert_auth" on public.parts for insert to authenticated with check (public.is_member());
+create policy "parts_update_auth" on public.parts for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy "parts_delete_auth" on public.parts for delete to authenticated using (public.is_member());
 
 -- složky: stejná pravidla jako díly (jen přihlášení)
 alter table public.folders enable row level security;
 drop policy if exists "folders_all_auth" on public.folders;
-create policy "folders_all_auth" on public.folders for all to authenticated using (true) with check (true);
+create policy "folders_all_auth" on public.folders for all to authenticated using (public.is_member()) with check (public.is_member());
 
 -- Oprávnění k tabulce: nové projekty Supabase je k novým tabulkám nepřidávají
 -- automaticky (jinak chyba "permission denied for table parts").
@@ -111,17 +137,17 @@ on conflict (id) do update
       file_size_limit = excluded.file_size_limit,
       allowed_mime_types = excluded.allowed_mime_types;
 
--- 4) Správa souborů jen pro přihlášené (oba buckety; anon nemá žádné právo) --
+-- 4) Správa souborů jen pro přihlášené ČLENY (oba buckety; anon nemá žádné právo) --
 drop policy if exists "models_select_auth" on storage.objects;
 drop policy if exists "models_insert_auth" on storage.objects;
 drop policy if exists "models_update_auth" on storage.objects;
 drop policy if exists "models_delete_auth" on storage.objects;
 
 create policy "models_select_auth" on storage.objects for select to authenticated
-  using (bucket_id in ('models', 'public-models'));
+  using (bucket_id in ('models', 'public-models') and public.is_member());
 create policy "models_insert_auth" on storage.objects for insert to authenticated
-  with check (bucket_id in ('models', 'public-models'));
+  with check (bucket_id in ('models', 'public-models') and public.is_member());
 create policy "models_update_auth" on storage.objects for update to authenticated
-  using (bucket_id in ('models', 'public-models'));
+  using (bucket_id in ('models', 'public-models') and public.is_member());
 create policy "models_delete_auth" on storage.objects for delete to authenticated
-  using (bucket_id in ('models', 'public-models'));
+  using (bucket_id in ('models', 'public-models') and public.is_member());

@@ -181,7 +181,7 @@ async function processSldprt(buffer) {
 // ----------------------------------------------------------------- GLB
 async function processGlb(buffer, unit) {
   const loader = new GLTFLoader();
-  loader.setDRACOLoader(new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/'));
+  loader.setDRACOLoader(new DRACOLoader().setDecoderPath('/vendor/three/examples/jsm/libs/draco/gltf/'));
   let gltf;
   try {
     gltf = await loader.parseAsync(buffer, '');

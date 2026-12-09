@@ -1,4 +1,5 @@
-import { createClient } from '@supabase/supabase-js';
+// knihovna Supabase je načtená přímo z webu (vendor/supabase) jako klasický skript → window.supabase
+const { createClient } = window.supabase;
 
 const cfg = window.APP_CONFIG;
 
